@@ -1,3 +1,4 @@
+using EventBus;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using IdentityService.Domain;
@@ -13,6 +14,9 @@ public class IdentityDbContext : IdentityDbContext<ApplicationUser, ApplicationR
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
+
+        // Outbox/inbox tables for reliable messaging (see EventBus.Extensions.AddEventBus<TDbContext>).
+        builder.AddEventBusOutbox();
         
         builder.Entity<ApplicationUser>(entity =>
         {

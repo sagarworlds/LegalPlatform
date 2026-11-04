@@ -9,6 +9,8 @@ using CaseService.Domain;
 using CaseService.Infrastructure;
 using CaseService.Models;
 using Auditing;
+using EventBus.Abstractions;
+using Contracts;
 using ServiceDefaults.Security;
 
 namespace CaseService.Endpoints;
@@ -35,6 +37,7 @@ public static class CaseEndpoints
         UserContext user,
         HttpContext httpContext,
         CaseDbContext dbContext,
+        IEventBus eventBus,
         IAuditPublisher audit)
     {
         var exists = await dbContext.Cases.AnyAsync(c => c.CaseNumber == request.CaseNumber && c.TenantId == user.TenantId);
@@ -64,11 +67,21 @@ public static class CaseEndpoints
         kase.TimelineEntries.Add(timeline);
 
         dbContext.Cases.Add(kase);
-        await dbContext.SaveChangesAsync();
 
+        // Events go to the outbox and are written by the same SaveChanges as the case, so either all of them commit or none do.
+        await eventBus.PublishAsync(new CaseCreatedIntegrationEvent
+        {
+            CaseId = kase.Id,
+            TenantId = user.TenantId,
+            Title = kase.Title,
+            Description = kase.Description,
+            CaseNumber = kase.CaseNumber
+        });
         await audit.PublishAsync(httpContext, AuditEntry.By(user,
             entityType: "Case", entityId: kase.Id.ToString(), action: "Create",
             newValues: $"Title: {kase.Title}, CaseNumber: {kase.CaseNumber}"));
+
+        await dbContext.SaveChangesAsync();
 
         return Results.Created($"/api/v1/cases/{kase.Id}", CaseDetailResponse.From(kase));
     }
@@ -129,11 +142,12 @@ public static class CaseEndpoints
 
         // Added through its own DbSet so the insert does not depend on loading and mutating the parent's collection.
         dbContext.CaseTimelines.Add(timeline);
-        await dbContext.SaveChangesAsync();
 
         await audit.PublishAsync(httpContext, AuditEntry.By(user,
             entityType: "CaseTimeline", entityId: timeline.Id.ToString(), action: "AddNote",
             newValues: $"CaseId: {id}, Note: {request.EventDescription}"));
+
+        await dbContext.SaveChangesAsync();
 
         return Results.Ok(TimelineEntryResponse.From(timeline));
     }

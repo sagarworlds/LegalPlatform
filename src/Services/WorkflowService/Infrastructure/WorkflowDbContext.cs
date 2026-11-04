@@ -1,3 +1,4 @@
+using EventBus;
 using Microsoft.EntityFrameworkCore;
 using WorkflowService.Domain;
 
@@ -17,6 +18,9 @@ public class WorkflowDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+
+        // Outbox/inbox tables for reliable messaging (see EventBus.Extensions.AddEventBus<TDbContext>).
+        modelBuilder.AddEventBusOutbox();
 
         // Every key is assigned by the domain constructors. Without ValueGeneratedNever, EF treats a child that has
         // a pre-assigned GUID and is added to an already-tracked parent as an existing row and issues an UPDATE

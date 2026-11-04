@@ -39,6 +39,7 @@ public static class UserAdministrationEndpoints
         UserContext caller,
         HttpContext httpContext,
         UserManager<ApplicationUser> userManager,
+        IdentityDbContext dbContext,
         IAuditPublisher audit)
     {
         var requested = (request.Roles ?? []).Distinct(StringComparer.Ordinal).ToList();
@@ -98,6 +99,9 @@ public static class UserAdministrationEndpoints
             entityType: "User", entityId: user.Id.ToString(), action: "AssignRoles",
             newValues: string.Join(",", requested), oldValues: string.Join(",", current)));
 
+        // UserManager already committed the role change; this saves the staged audit event (see IdentityEndpoints.RegisterAsync).
+        await dbContext.SaveChangesAsync();
+
         return Results.Ok(new { UserId = user.Id, Roles = requested });
     }
 
@@ -107,6 +111,7 @@ public static class UserAdministrationEndpoints
         UserContext caller,
         HttpContext httpContext,
         UserManager<ApplicationUser> userManager,
+        IdentityDbContext dbContext,
         IAuditPublisher audit)
     {
         if (request.OrganizationId == Guid.Empty)
@@ -132,6 +137,7 @@ public static class UserAdministrationEndpoints
         await audit.PublishAsync(httpContext, AuditEntry.By(caller,
             entityType: "User", entityId: user.Id.ToString(), action: "AssignOrganization",
             newValues: request.OrganizationId.ToString(), oldValues: previous?.ToString() ?? string.Empty));
+        await dbContext.SaveChangesAsync();
 
         return Results.Ok(new { UserId = user.Id, OrganizationId = request.OrganizationId });
     }

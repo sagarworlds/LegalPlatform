@@ -12,10 +12,19 @@ namespace ServiceEndpoints.Tests;
 
 public class OrganizationEndpointsTests : IDisposable
 {
-    private readonly SqliteDatabase<OrganizationDbContext> _database = new();
     private readonly FakeEventBus _bus = new();
+    private readonly SqliteDatabase<OrganizationDbContext> _database;
 
-    public void Dispose() => _database.Dispose();
+    public OrganizationEndpointsTests()
+    {
+        _database = new SqliteDatabase<OrganizationDbContext>(_bus);
+    }
+
+    public void Dispose()
+    {
+        _database.Dispose();
+        _bus.AssertNothingLeftUnsaved();
+    }
 
     private async Task<Guid> CreateOrganizationAsync(string tenantId = "acme")
     {

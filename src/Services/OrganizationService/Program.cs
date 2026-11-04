@@ -19,7 +19,7 @@ builder.AddNpgsqlDbContext<OrganizationDbContext>("organization-db");
 builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
 // EventBus for publishing integration events
-builder.Services.AddEventBus(builder.Configuration);
+builder.Services.AddEventBus<OrganizationDbContext>("OrganizationService", builder.Configuration);
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();

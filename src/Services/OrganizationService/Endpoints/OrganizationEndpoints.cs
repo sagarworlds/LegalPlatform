@@ -48,14 +48,16 @@ public static class OrganizationEndpoints
         );
 
         dbContext.Organizations.Add(organization);
-        await dbContext.SaveChangesAsync();
 
+        // The event goes to the outbox and is written by the same SaveChanges as the organization.
         await eventBus.PublishAsync(new OrganizationCreatedIntegrationEvent
         {
             OrganizationId = organization.Id,
             Name = organization.Name,
             TenantId = organization.TenantId
         });
+
+        await dbContext.SaveChangesAsync();
 
         return Results.Created($"/api/v1/organizations/{organization.Id}", OrganizationResponse.From(organization));
     }

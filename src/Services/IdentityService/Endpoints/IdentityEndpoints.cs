@@ -38,6 +38,7 @@ public static class IdentityEndpoints
         RegisterRequest request,
         HttpContext httpContext,
         UserManager<ApplicationUser> userManager,
+        IdentityDbContext dbContext,
         IEventBus eventBus,
         IAuditPublisher audit,
         ILoggerFactory loggerFactory)
@@ -48,6 +49,7 @@ public static class IdentityEndpoints
                 EntityId: "RegistrationDenied", Action: "Register",
                 NewValues: $"Email: {request.Email}, Reason: caller may not place users in organization {request.OrganizationId}",
                 Success: false));
+            await dbContext.SaveChangesAsync();
 
             return Results.Problem(
                 statusCode: StatusCodes.Status403Forbidden,
@@ -62,6 +64,7 @@ public static class IdentityEndpoints
                 EntityId: "RegistrationFailed", Action: "Register",
                 NewValues: $"Email: {request.Email}, Reason: User already exists",
                 Success: false));
+            await dbContext.SaveChangesAsync();
 
             return Results.BadRequest(new { Message = "User already exists with this email." });
         }
@@ -98,6 +101,9 @@ public static class IdentityEndpoints
                 detail: "The account could not be completed. Please try again later.");
         }
 
+        // UserManager committed the account itself above, so these events can only be staged after it: the rows written here
+        // are atomic with each other, but a crash between the two commits would lose them. Every other service stages its
+        // events in the same SaveChanges as the data they describe.
         await eventBus.PublishAsync(new UserRegisteredIntegrationEvent
         {
             UserId = user.Id,
@@ -110,6 +116,7 @@ public static class IdentityEndpoints
         await audit.PublishAsync(httpContext, new AuditEntry(user.OrganizationId ?? Guid.Empty, user.Id, "User",
             EntityId: user.Id.ToString(), Action: "Register",
             NewValues: $"Email: {user.Email}"));
+        await dbContext.SaveChangesAsync();
 
         return Results.Ok(new { Message = "User registered successfully." });
     }
@@ -129,6 +136,7 @@ public static class IdentityEndpoints
         LoginRequest request,
         HttpContext httpContext,
         UserManager<ApplicationUser> userManager,
+        IdentityDbContext dbContext,
         ITokenService tokenService,
         IAuditPublisher audit)
     {
@@ -139,6 +147,7 @@ public static class IdentityEndpoints
                 EntityId: "LoginFailed", Action: "Login",
                 NewValues: $"Email: {request.Email}",
                 Success: false));
+            await dbContext.SaveChangesAsync();
 
             return Results.Unauthorized();
         }
@@ -154,6 +163,7 @@ public static class IdentityEndpoints
         await audit.PublishAsync(httpContext, new AuditEntry(user.OrganizationId ?? Guid.Empty, user.Id, "User",
             EntityId: user.Id.ToString(), Action: "Login",
             NewValues: $"Email: {user.Email}"));
+        await dbContext.SaveChangesAsync();
 
         return Results.Ok(new AuthResponse(accessToken, refreshToken, DateTime.UtcNow.AddMinutes(60)));
     }
@@ -162,6 +172,7 @@ public static class IdentityEndpoints
         RefreshTokenRequest request,
         HttpContext httpContext,
         UserManager<ApplicationUser> userManager,
+        IdentityDbContext dbContext,
         ITokenService tokenService,
         IAuditPublisher audit)
     {
@@ -190,6 +201,7 @@ public static class IdentityEndpoints
             await audit.PublishAsync(httpContext, new AuditEntry(user.OrganizationId ?? Guid.Empty, user.Id, "User",
                 EntityId: user.Id.ToString(), Action: "RefreshToken",
                 NewValues: $"Email: {user.Email}"));
+            await dbContext.SaveChangesAsync();
 
             return Results.Ok(new AuthResponse(newAccessToken, newRefreshToken, DateTime.UtcNow.AddMinutes(60)));
         }

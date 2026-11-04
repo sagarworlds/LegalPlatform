@@ -1,3 +1,4 @@
+using EventBus;
 using Microsoft.EntityFrameworkCore;
 using ReportingService.Domain;
 
@@ -14,6 +15,9 @@ public class ReportingDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+
+        // Outbox/inbox tables for reliable messaging (see EventBus.Extensions.AddEventBus<TDbContext>).
+        modelBuilder.AddEventBusOutbox();
 
         modelBuilder.Entity<MetricAggregate>(entity =>
         {

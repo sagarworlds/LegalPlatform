@@ -15,7 +15,7 @@ builder.AddNpgsqlDbContext<WorkflowDbContext>("workflow-db");
 // Validates tokens issued by IdentityService with the shared, fail-fast JwtSettings (no built-in fallback key).
 builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
-builder.Services.AddEventBus(builder.Configuration);
+builder.Services.AddEventBus<WorkflowDbContext>("WorkflowService", builder.Configuration);
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>

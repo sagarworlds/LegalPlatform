@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using MassTransit;
+using Microsoft.EntityFrameworkCore;
 using Contracts;
 using AuditService.Domain;
 using AuditService.Infrastructure;
@@ -22,8 +23,15 @@ public class AuditLogCreatedConsumer : IConsumer<AuditLogCreatedIntegrationEvent
     {
         var @event = context.Message;
 
+        // The audit record takes the event's id, so receiving the same event twice (a redelivery after a retry or a broker
+        // restart) cannot create a second record. The inbox already filters most duplicates; this holds if it ever does not.
+        if (await _dbContext.AuditLogs.AnyAsync(a => a.Id == @event.Id, context.CancellationToken))
+        {
+            return;
+        }
+
         var log = new AuditLog(
-            Guid.NewGuid(),
+            @event.Id,
             @event.TenantId,
             @event.UserId,
             @event.ServiceName,
@@ -40,10 +48,12 @@ public class AuditLogCreatedConsumer : IConsumer<AuditLogCreatedIntegrationEvent
             hash: string.Empty
         );
 
+        // When the action happened, not when this consumer got round to recording it (which can be much later after a retry).
+        log.Timestamp = @event.CreationDate;
         log.Hash = ComputeRecordHash(log);
 
         _dbContext.AuditLogs.Add(log);
-        await _dbContext.SaveChangesAsync();
+        await _dbContext.SaveChangesAsync(context.CancellationToken);
     }
 
     private string ComputeRecordHash(AuditLog log)

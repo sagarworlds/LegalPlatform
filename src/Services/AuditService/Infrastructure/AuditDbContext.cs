@@ -1,3 +1,4 @@
+using EventBus;
 using Microsoft.EntityFrameworkCore;
 using System;
 using System.Linq;
@@ -19,6 +20,9 @@ public class AuditDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
+        // Outbox/inbox tables for reliable messaging (see EventBus.Extensions.AddEventBus<TDbContext>).
+        modelBuilder.AddEventBusOutbox();
+
         modelBuilder.Entity<AuditLog>(entity =>
         {
             entity.HasKey(x => x.Id);
@@ -38,9 +42,13 @@ public class AuditDbContext : DbContext
         return base.SaveChangesAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Only audit records are append-only. The messaging outbox and inbox tables that share this context are updated and
+    /// pruned by design (delivery state, redelivery tracking), so a guard over every entity would break messaging.
+    /// </summary>
     private void PreventModifications()
     {
-        var entries = ChangeTracker.Entries()
+        var entries = ChangeTracker.Entries<AuditLog>()
             .Where(e => e.State == EntityState.Modified || e.State == EntityState.Deleted);
 
         if (entries.Any())

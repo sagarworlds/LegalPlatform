@@ -22,7 +22,7 @@ builder.AddNpgsqlDbContext<ReportingDbContext>("reporting-db");
 // Validates tokens issued by IdentityService with the shared, fail-fast JwtSettings (no built-in fallback key).
 builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
-builder.Services.AddEventBus(builder.Configuration, x =>
+builder.Services.AddEventBus<ReportingDbContext>("ReportingService", builder.Configuration, x =>
 {
     x.AddConsumer<WorkflowStepAssignedConsumer>();
     x.AddConsumer<WorkflowCompletedConsumer>();

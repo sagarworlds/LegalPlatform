@@ -36,7 +36,7 @@ builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 builder.Services.AddScoped<ITokenService, TokenService>();
 builder.Services.AddScoped<IdentityDataSeeder>();
 
-builder.Services.AddEventBus(builder.Configuration);
+builder.Services.AddEventBus<IdentityDbContext>("IdentityService", builder.Configuration);
 builder.Services.AddAuditPublisher("IdentityService");
 
 builder.Services.AddEndpointsApiExplorer();

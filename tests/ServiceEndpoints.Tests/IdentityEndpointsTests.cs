@@ -23,8 +23,12 @@ public sealed class IdentityHarness : IDisposable
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
     public ServiceProvider Provider { get; }
 
-    public IdentityHarness(Dictionary<string, string?>? configuration = null)
+    private readonly FakeEventBus? _bus;
+
+    /// <param name="bus">If given, each scope's DbContext is attached to it so events follow outbox semantics.</param>
+    public IdentityHarness(Dictionary<string, string?>? configuration = null, FakeEventBus? bus = null)
     {
+        _bus = bus;
         _connection.Open();
 
         var services = new ServiceCollection();
@@ -56,6 +60,7 @@ public sealed class IdentityHarness : IDisposable
     public async Task<T> WithScopeAsync<T>(Func<IServiceProvider, Task<T>> action)
     {
         using var scope = Provider.CreateScope();
+        _bus?.AttachTo(scope.ServiceProvider.GetRequiredService<IdentityDbContext>());
         return await action(scope.ServiceProvider);
     }
 
@@ -71,24 +76,29 @@ public class IdentityRegistrationTests : IDisposable
     private static readonly Guid OrgA = Guid.NewGuid();
     private static readonly Guid OrgB = Guid.NewGuid();
 
-    private readonly IdentityHarness _identity = new();
     private readonly FakeEventBus _bus = new();
+    private readonly IdentityHarness _identity;
     private readonly IAuditPublisher _audit;
 
     public IdentityRegistrationTests()
     {
+        _identity = new IdentityHarness(bus: _bus);
         _audit = TestAudit.For(_bus, "IdentityService");
         _identity.SeedAsync().GetAwaiter().GetResult();
     }
 
-    public void Dispose() => _identity.Dispose();
+    public void Dispose()
+    {
+        _identity.Dispose();
+        _bus.AssertNothingLeftUnsaved();
+    }
 
     private Task<HttpResponseSnapshot> RegisterAsync(RegisterRequest request, UserContext? caller = null) =>
         _identity.WithScopeAsync(async services =>
         {
             var httpContext = TestHttp.NewContext(caller is null ? null : TestUsers.ToPrincipal(caller));
             var result = await IdentityEndpoints.RegisterAsync(
-                request, httpContext, services.GetRequiredService<UserManager<ApplicationUser>>(), _bus, _audit, NullLoggerFactory.Instance);
+                request, httpContext, services.GetRequiredService<UserManager<ApplicationUser>>(), services.GetRequiredService<IdentityDbContext>(), _bus, _audit, NullLoggerFactory.Instance);
             return await TestHttp.ExecuteAsync(result);
         });
 
@@ -172,18 +182,23 @@ public class IdentityRegistrationTests : IDisposable
 
 public class IdentityAdministrationTests : IDisposable
 {
-    private readonly IdentityHarness _identity = new();
     private readonly FakeEventBus _bus = new();
+    private readonly IdentityHarness _identity;
     private readonly IAuditPublisher _audit;
     private readonly UserContext _sysAdmin = TestUsers.Create(Guid.NewGuid(), Roles.SystemAdmin);
 
     public IdentityAdministrationTests()
     {
+        _identity = new IdentityHarness(bus: _bus);
         _audit = TestAudit.For(_bus, "IdentityService");
         _identity.SeedAsync().GetAwaiter().GetResult();
     }
 
-    public void Dispose() => _identity.Dispose();
+    public void Dispose()
+    {
+        _identity.Dispose();
+        _bus.AssertNothingLeftUnsaved();
+    }
 
     private async Task<ApplicationUser> CreateUserAsync(string email, params string[] roles)
     {
@@ -205,7 +220,7 @@ public class IdentityAdministrationTests : IDisposable
         _identity.WithScopeAsync(async s =>
         {
             var result = await UserAdministrationEndpoints.AssignRolesAsync(
-                userId, new AssignRolesRequest(roles), caller, TestHttp.NewContext(), s.GetRequiredService<UserManager<ApplicationUser>>(), _audit);
+                userId, new AssignRolesRequest(roles), caller, TestHttp.NewContext(), s.GetRequiredService<UserManager<ApplicationUser>>(), s.GetRequiredService<IdentityDbContext>(), _audit);
             return await TestHttp.ExecuteAsync(result);
         });
 
@@ -270,7 +285,7 @@ public class IdentityAdministrationTests : IDisposable
         var response = await _identity.WithScopeAsync(async s => await TestHttp.ExecuteAsync(
             await UserAdministrationEndpoints.AssignOrganizationAsync(
                 user.Id, new AssignOrganizationRequest(organizationId), _sysAdmin, TestHttp.NewContext(),
-                s.GetRequiredService<UserManager<ApplicationUser>>(), _audit)));
+                s.GetRequiredService<UserManager<ApplicationUser>>(), s.GetRequiredService<IdentityDbContext>(), _audit)));
 
         response.StatusCode.Should().Be(200, response.Body);
         (await _identity.WithScopeAsync(s => s.GetRequiredService<UserManager<ApplicationUser>>().FindByIdAsync(user.Id.ToString())))!
@@ -285,7 +300,7 @@ public class IdentityAdministrationTests : IDisposable
         var response = await _identity.WithScopeAsync(async s => await TestHttp.ExecuteAsync(
             await UserAdministrationEndpoints.AssignOrganizationAsync(
                 user.Id, new AssignOrganizationRequest(Guid.Empty), _sysAdmin, TestHttp.NewContext(),
-                s.GetRequiredService<UserManager<ApplicationUser>>(), _audit)));
+                s.GetRequiredService<UserManager<ApplicationUser>>(), s.GetRequiredService<IdentityDbContext>(), _audit)));
 
         response.StatusCode.Should().Be(400);
     }

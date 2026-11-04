@@ -123,8 +123,8 @@ public static class WorkflowEndpoints
         instance.HistoryEntries.Add(history);
 
         dbContext.Instances.Add(instance);
-        await dbContext.SaveChangesAsync();
 
+        // Events go to the outbox and are written by the same SaveChanges as the workflow state, so they commit together.
         await eventBus.PublishAsync(new WorkflowStepAssignedIntegrationEvent
         {
             WorkflowInstanceId = instance.Id,
@@ -135,6 +135,8 @@ public static class WorkflowEndpoints
             EntityType = request.EntityType,
             EntityId = request.EntityId
         });
+
+        await dbContext.SaveChangesAsync();
 
         return Results.Created($"/api/v1/workflows/instances/{instance.Id}", WorkflowInstanceResponse.From(instance));
     }
@@ -193,7 +195,6 @@ public static class WorkflowEndpoints
         if (nextStep != null)
         {
             instance.CurrentStepOrder = nextStep.StepOrder;
-            await dbContext.SaveChangesAsync();
 
             await eventBus.PublishAsync(new WorkflowStepAssignedIntegrationEvent
             {
@@ -209,7 +210,6 @@ public static class WorkflowEndpoints
         else
         {
             instance.Status = "Approved";
-            await dbContext.SaveChangesAsync();
 
             await eventBus.PublishAsync(new WorkflowCompletedIntegrationEvent
             {
@@ -221,6 +221,9 @@ public static class WorkflowEndpoints
                 EntityId = instance.EntityId
             });
         }
+
+        // The history row, the new state and the event are written together; see StartWorkflowInstanceAsync.
+        await dbContext.SaveChangesAsync();
 
         return Results.Ok(WorkflowInstanceResponse.From(instance));
     }
@@ -251,7 +254,6 @@ public static class WorkflowEndpoints
         dbContext.History.Add(history);
 
         instance.Status = "Rejected";
-        await dbContext.SaveChangesAsync();
 
         await eventBus.PublishAsync(new WorkflowCompletedIntegrationEvent
         {
@@ -262,6 +264,8 @@ public static class WorkflowEndpoints
             EntityType = instance.EntityType,
             EntityId = instance.EntityId
         });
+
+        await dbContext.SaveChangesAsync();
 
         return Results.Ok(WorkflowInstanceResponse.From(instance));
     }

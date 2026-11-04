@@ -15,13 +15,14 @@ public class AuditEndpointsTests : IDisposable
     private static readonly Guid TenantA = Guid.NewGuid();
     private static readonly Guid TenantB = Guid.NewGuid();
 
-    private readonly SqliteDatabase<AuditDbContext> _database = new();
+    private readonly SqliteDatabase<AuditDbContext> _database;
     private readonly FakeEventBus _bus = new();
     private readonly IAuditPublisher _audit;
 
     public AuditEndpointsTests()
     {
         _audit = TestAudit.For(_bus, "AuditService");
+        _database = new SqliteDatabase<AuditDbContext>(_bus);
 
         // Failed logins and registrations are recorded with no tenant (Guid.Empty): they must not leak to tenant-scoped readers.
         using var db = _database.NewContext();
@@ -30,7 +31,11 @@ public class AuditEndpointsTests : IDisposable
         db.SaveChanges();
     }
 
-    public void Dispose() => _database.Dispose();
+    public void Dispose()
+    {
+        _database.Dispose();
+        _bus.AssertNothingLeftUnsaved();
+    }
 
     private static AuditLog Log(Guid tenantId, string action) =>
         new(Guid.NewGuid(), tenantId, Guid.NewGuid(), "TestService", "Case", "1", action, "", "", "127.0.0.1", "ua", "c", "t", "Success", "hash");

@@ -21,7 +21,7 @@ builder.AddNpgsqlDbContext<CaseDbContext>("case-db");
 // Validates tokens issued by IdentityService with the shared, fail-fast JwtSettings (no built-in fallback key).
 builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
-builder.Services.AddEventBus(builder.Configuration);
+builder.Services.AddEventBus<CaseDbContext>("CaseService", builder.Configuration);
 builder.Services.AddAuditPublisher("CaseService");
 
 builder.Services.AddEndpointsApiExplorer();

@@ -21,7 +21,7 @@ builder.AddNpgsqlDbContext<UserDbContext>("user-db");
 builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
 // EventBus with registered consumer
-builder.Services.AddEventBus(builder.Configuration, cfg =>
+builder.Services.AddEventBus<UserDbContext>("UserService", builder.Configuration, cfg =>
 {
     cfg.AddConsumer<UserRegisteredConsumer>();
 });

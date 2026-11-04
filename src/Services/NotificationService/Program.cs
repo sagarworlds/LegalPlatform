@@ -27,7 +27,7 @@ builder.Services.AddScoped<INotificationProvider, EmailNotificationProvider>();
 builder.Services.AddScoped<INotificationProvider, SlackNotificationProvider>();
 builder.Services.AddScoped<INotificationDispatcher, NotificationDispatcher>();
 
-builder.Services.AddEventBus(builder.Configuration, x =>
+builder.Services.AddEventBus<NotificationDbContext>("NotificationService", builder.Configuration, x =>
 {
     x.AddConsumer<UserRegisteredConsumer>();
     x.AddConsumer<WorkflowStepAssignedConsumer>();

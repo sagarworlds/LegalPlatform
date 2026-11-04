@@ -78,6 +78,9 @@ public static class AuditEndpoints
             entityType: "AuditLog", entityId: "All", action: "Export",
             newValues: $"Format: {request.Format}, Count: {logs.Count}"));
 
+        // Nothing else changed, but the outbox row holding the export's audit event only exists once it is saved.
+        await dbContext.SaveChangesAsync();
+
         var exportContent = $"Audit Log Export ({request.Format})\nGenerated: {DateTime.UtcNow:O}\nRecord Count: {logs.Count}\n";
         return Results.Text(exportContent);
     }

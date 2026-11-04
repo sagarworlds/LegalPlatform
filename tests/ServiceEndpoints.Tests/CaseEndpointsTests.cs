@@ -14,23 +14,28 @@ public class CaseEndpointsTests : IDisposable
     private static readonly Guid TenantA = Guid.NewGuid();
     private static readonly Guid TenantB = Guid.NewGuid();
 
-    private readonly SqliteDatabase<CaseDbContext> _database = new();
+    private readonly SqliteDatabase<CaseDbContext> _database;
     private readonly FakeEventBus _bus = new();
     private readonly IAuditPublisher _audit;
 
     public CaseEndpointsTests()
     {
         _audit = TestAudit.For(_bus, "CaseService");
+        _database = new SqliteDatabase<CaseDbContext>(_bus);
     }
 
-    public void Dispose() => _database.Dispose();
+    public void Dispose()
+    {
+        _database.Dispose();
+        _bus.AssertNothingLeftUnsaved();
+    }
 
     private async Task<HttpResponseSnapshot> CreateAsync(Guid tenant, string caseNumber)
     {
         using var db = _database.NewContext();
         var result = await CaseEndpoints.CreateCaseAsync(
             new CaseEndpoints.CreateCaseRequest("Title", "Description", caseNumber, Guid.NewGuid(), Guid.NewGuid(), null),
-            TestUsers.Create(tenant), TestHttp.NewContext(), db, _audit);
+            TestUsers.Create(tenant), TestHttp.NewContext(), db, _bus, _audit);
         return await TestHttp.ExecuteAsync(result);
     }
 
@@ -49,6 +54,31 @@ public class CaseEndpointsTests : IDisposable
         response.Json.GetProperty("caseNumber").GetString().Should().Be("CASE-1");
         response.Json.GetProperty("timelineEntries").GetArrayLength().Should().Be(1);
         _bus.Of<AuditLogCreatedIntegrationEvent>().Should().ContainSingle(e => e.Action == "Create");
+    }
+
+    [Fact]
+    public async Task Creating_a_case_commits_the_search_event_and_the_audit_event_with_it()
+    {
+        var response = await CreateAsync(TenantA, "CASE-1");
+
+        var caseId = response.Json.GetProperty("id").GetGuid();
+        var created = _bus.Of<CaseCreatedIntegrationEvent>().Should().ContainSingle().Subject;
+        created.CaseId.Should().Be(caseId);
+        created.TenantId.Should().Be(TenantA);
+        created.CaseNumber.Should().Be("CASE-1");
+        _bus.Of<AuditLogCreatedIntegrationEvent>().Should().ContainSingle(e => e.Action == "Create" && e.EntityId == caseId.ToString());
+        _bus.Discarded.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_rejected_duplicate_publishes_nothing_more()
+    {
+        await CreateAsync(TenantA, "CASE-1");
+        var publishedBefore = _bus.Published.Count;
+
+        (await CreateAsync(TenantA, "CASE-1")).StatusCode.Should().Be(400);
+
+        _bus.Published.Should().HaveCount(publishedBefore);
     }
 
     [Fact]

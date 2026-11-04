@@ -18,7 +18,7 @@ public class DocumentEndpointsTests : IDisposable
     private static readonly Guid TenantA = Guid.NewGuid();
     private static readonly Guid TenantB = Guid.NewGuid();
 
-    private readonly SqliteDatabase<DocumentDbContext> _database = new();
+    private readonly SqliteDatabase<DocumentDbContext> _database;
     private readonly FakeDocumentStorage _storage = new();
     private readonly FakeEventBus _bus = new();
     private readonly IAuditPublisher _audit;
@@ -27,15 +27,20 @@ public class DocumentEndpointsTests : IDisposable
     public DocumentEndpointsTests()
     {
         _audit = TestAudit.For(_bus, "DocumentService");
+        _database = new SqliteDatabase<DocumentDbContext>(_bus);
     }
 
-    public void Dispose() => _database.Dispose();
+    public void Dispose()
+    {
+        _database.Dispose();
+        _bus.AssertNothingLeftUnsaved();
+    }
 
     private async Task<HttpResponseSnapshot> UploadAsync(string fileName = "contract.pdf", string content = "version one", string title = "Master agreement")
     {
         using var db = _database.NewContext();
         var result = await DocumentEndpoints.UploadDocumentAsync(
-            _user, TestHttp.NewContext(), TestHttp.File(fileName, content), title, "Contract", db, _storage, _audit, NullLoggerFactory.Instance);
+            _user, TestHttp.NewContext(), TestHttp.File(fileName, content), title, "Contract", db, _storage, _bus, _audit, NullLoggerFactory.Instance);
         return await TestHttp.ExecuteAsync(result);
     }
 
@@ -43,7 +48,7 @@ public class DocumentEndpointsTests : IDisposable
     {
         using var db = _database.NewContext();
         var result = await DocumentEndpoints.UploadNewVersionAsync(
-            documentId, user, TestHttp.NewContext(), TestHttp.File("contract.pdf", content), "revised", db, _storage, _audit, NullLoggerFactory.Instance);
+            documentId, user, TestHttp.NewContext(), TestHttp.File("contract.pdf", content), "revised", db, _storage, _bus, _audit, NullLoggerFactory.Instance);
         return await TestHttp.ExecuteAsync(result);
     }
 
@@ -67,6 +72,31 @@ public class DocumentEndpointsTests : IDisposable
         version.VersionNumber.Should().Be(1);
         version.IsCurrent.Should().BeTrue();
         version.SHA256Hash.Should().HaveLength(64);
+    }
+
+    [Fact]
+    public async Task Upload_and_new_versions_announce_the_document_for_search()
+    {
+        var documentId = (await UploadAsync(title: "Master agreement")).Json.GetProperty("documentId").GetGuid();
+        await UploadVersionAsync(_user, documentId, "version two");
+
+        var events = _bus.Of<DocumentVersionUploadedIntegrationEvent>();
+        events.Select(e => e.VersionNumber).Should().Equal(1, 2);
+        events.Should().OnlyContain(e => e.DocumentId == documentId && e.TenantId == TenantA && e.Title == "Master agreement" && e.Category == "Contract");
+    }
+
+    [Fact]
+    public async Task Downloading_commits_its_audit_event_even_though_no_data_changed()
+    {
+        var documentId = (await UploadAsync()).Json.GetProperty("documentId").GetGuid();
+
+        using (var db = _database.NewContext())
+        {
+            await TestHttp.ExecuteAsync(await DocumentEndpoints.DownloadCurrentVersionAsync(documentId, _user, TestHttp.NewContext(), db, _storage, _audit));
+        }
+
+        _bus.Of<AuditLogCreatedIntegrationEvent>().Should().Contain(e => e.Action == "Download",
+            "the audit event must be saved with the request or the outbox never sends it");
     }
 
     [Fact]
@@ -145,11 +175,12 @@ public class DocumentEndpointsTests : IDisposable
 
         // A null title violates the NOT NULL column, so SaveChanges fails after the blob has been written.
         var upload = () => DocumentEndpoints.UploadDocumentAsync(
-            _user, TestHttp.NewContext(), TestHttp.File("contract.pdf", "x"), title: null!, "Contract", db, _storage, _audit, NullLoggerFactory.Instance);
+            _user, TestHttp.NewContext(), TestHttp.File("contract.pdf", "x"), title: null!, "Contract", db, _storage, _bus, _audit, NullLoggerFactory.Instance);
 
         await upload.Should().ThrowAsync<DbUpdateException>();
         _storage.Blobs.Should().BeEmpty("the blob would otherwise be orphaned");
-        _bus.Published.Should().BeEmpty("nothing was saved, so nothing should be audited");
+        _bus.Published.Should().BeEmpty("nothing was saved, so nothing should be audited or announced");
+        _bus.Discarded.Should().HaveCount(2, "the search event and the audit event were staged, then dropped with the failed save");
     }
 
     [Fact]
@@ -159,7 +190,7 @@ public class DocumentEndpointsTests : IDisposable
         using var db = _database.NewContext();
 
         var upload = () => DocumentEndpoints.UploadDocumentAsync(
-            _user, TestHttp.NewContext(), TestHttp.File("contract.pdf", "x"), title: null!, "Contract", db, _storage, _audit, NullLoggerFactory.Instance);
+            _user, TestHttp.NewContext(), TestHttp.File("contract.pdf", "x"), title: null!, "Contract", db, _storage, _bus, _audit, NullLoggerFactory.Instance);
 
         await upload.Should().ThrowAsync<DbUpdateException>();
     }

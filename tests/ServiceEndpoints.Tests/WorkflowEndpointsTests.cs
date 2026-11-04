@@ -14,14 +14,23 @@ public class WorkflowEndpointsTests : IDisposable
     private static readonly Guid TenantA = Guid.NewGuid();
     private static readonly Guid TenantB = Guid.NewGuid();
 
-    private readonly SqliteDatabase<WorkflowDbContext> _database = new();
     private readonly FakeEventBus _bus = new();
+    private readonly SqliteDatabase<WorkflowDbContext> _database;
 
     private readonly UserContext _admin = TestUsers.Create(TenantA, Roles.OrganizationAdmin);
     private readonly UserContext _attorney = TestUsers.Create(TenantA, Roles.Attorney);
     private readonly UserContext _paralegal = TestUsers.Create(TenantA, Roles.Paralegal);
 
-    public void Dispose() => _database.Dispose();
+    public WorkflowEndpointsTests()
+    {
+        _database = new SqliteDatabase<WorkflowDbContext>(_bus);
+    }
+
+    public void Dispose()
+    {
+        _database.Dispose();
+        _bus.AssertNothingLeftUnsaved();
+    }
 
     private async Task<HttpResponseSnapshot> CreateTemplateAsync(UserContext user, params (string Name, string Role)[] steps)
     {
@@ -134,6 +143,7 @@ public class WorkflowEndpointsTests : IDisposable
         var response = await ApproveAsync(_paralegal, instanceId);
 
         response.StatusCode.Should().Be(403);
+        _bus.Published.OfType<WorkflowCompletedIntegrationEvent>().Should().BeEmpty();
 
         using var db = _database.NewContext();
         var instance = await db.Instances.Include(i => i.HistoryEntries).SingleAsync();

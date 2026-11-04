@@ -25,7 +25,7 @@ var settings = new ElasticsearchClientSettings(new Uri(elasticUri))
     .Authentication(new BasicAuthentication("elastic", "devpassword123"));
 builder.Services.AddSingleton(new ElasticsearchClient(settings));
 
-builder.Services.AddEventBus(builder.Configuration, x =>
+builder.Services.AddEventBus("SearchService", builder.Configuration, x =>
 {
     x.AddConsumer<WorkflowStepAssignedConsumer>();
     x.AddConsumer<WorkflowCompletedConsumer>();

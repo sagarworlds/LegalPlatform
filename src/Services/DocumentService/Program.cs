@@ -32,7 +32,7 @@ var s3Config = new AmazonS3Config
 builder.Services.AddSingleton<IAmazonS3>(new AmazonS3Client("minioadmin", "minioadmin", s3Config));
 builder.Services.AddSingleton<IDocumentStorage, S3DocumentStorage>();
 
-builder.Services.AddEventBus(builder.Configuration);
+builder.Services.AddEventBus<DocumentDbContext>("DocumentService", builder.Configuration);
 builder.Services.AddAuditPublisher("DocumentService");
 
 builder.Services.AddEndpointsApiExplorer();

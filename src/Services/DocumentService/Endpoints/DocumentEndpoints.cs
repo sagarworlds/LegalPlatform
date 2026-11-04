@@ -14,6 +14,8 @@ using DocumentService.Infrastructure;
 using DocumentService.Models;
 using DocumentService.Storage;
 using Auditing;
+using EventBus.Abstractions;
+using Contracts;
 using ServiceDefaults.Security;
 
 namespace DocumentService.Endpoints;
@@ -45,6 +47,7 @@ public static class DocumentEndpoints
         [FromForm] string category,
         DocumentDbContext dbContext,
         IDocumentStorage storage,
+        IEventBus eventBus,
         IAuditPublisher audit,
         ILoggerFactory loggerFactory)
     {
@@ -63,11 +66,14 @@ public static class DocumentEndpoints
             fileId, storagePath, fileName, file.Length, file.ContentType, sha256Hash, user.UserId, "Initial Upload");
 
         dbContext.Documents.Add(document);
-        await SaveOrDiscardBlobAsync(dbContext, storage, storagePath, loggerFactory);
 
+        // Events go to the outbox and are written by the same SaveChanges as the document, so they commit (or fail) together.
+        await PublishVersionUploadedAsync(eventBus, user, document, version);
         await audit.PublishAsync(httpContext, AuditEntry.By(user,
             entityType: "Document", entityId: document.Id.ToString(), action: "Upload",
             newValues: $"Title: {document.Title}, File: {version.FileName}"));
+
+        await SaveOrDiscardBlobAsync(dbContext, storage, storagePath, loggerFactory);
 
         return Results.Ok(new { DocumentId = document.Id, VersionId = version.VersionId, Message = "Document uploaded successfully." });
     }
@@ -80,6 +86,7 @@ public static class DocumentEndpoints
         [FromForm] string changeComment,
         DocumentDbContext dbContext,
         IDocumentStorage storage,
+        IEventBus eventBus,
         IAuditPublisher audit,
         ILoggerFactory loggerFactory)
     {
@@ -105,11 +112,12 @@ public static class DocumentEndpoints
         var version = document.AddVersion(
             fileId, storagePath, fileName, file.Length, file.ContentType, sha256Hash, user.UserId, changeComment ?? string.Empty);
 
-        await SaveOrDiscardBlobAsync(dbContext, storage, storagePath, loggerFactory);
-
+        await PublishVersionUploadedAsync(eventBus, user, document, version);
         await audit.PublishAsync(httpContext, AuditEntry.By(user,
             entityType: "DocumentVersion", entityId: version.VersionId.ToString(), action: "UploadVersion",
             newValues: $"DocumentId: {document.Id}, Version: {version.VersionNumber}, File: {version.FileName}"));
+
+        await SaveOrDiscardBlobAsync(dbContext, storage, storagePath, loggerFactory);
 
         return Results.Ok(new { DocumentId = document.Id, VersionId = version.VersionId, Message = "New document version uploaded successfully." });
     }
@@ -153,6 +161,9 @@ public static class DocumentEndpoints
             entityType: "Document", entityId: id.ToString(), action: "Download",
             newValues: $"FileName: {version.FileName}"));
 
+        // Reading changes no data, but the outbox row holding the audit event only exists once it is saved.
+        await dbContext.SaveChangesAsync();
+
         return Results.File(content, version.MIMEType, version.FileName);
     }
 
@@ -180,6 +191,9 @@ public static class DocumentEndpoints
             entityType: "DocumentVersion", entityId: version.VersionId.ToString(), action: "DownloadVersion",
             newValues: $"DocumentId: {id}, Version: {version.VersionNumber}, FileName: {version.FileName}"));
 
+        // Reading changes no data, but the outbox row holding the audit event only exists once it is saved.
+        await dbContext.SaveChangesAsync();
+
         return Results.File(content, version.MIMEType, version.FileName);
     }
 
@@ -200,6 +214,18 @@ public static class DocumentEndpoints
 
         return Results.Ok(DocumentResponse.From(document));
     }
+
+    private static Task PublishVersionUploadedAsync(IEventBus eventBus, UserContext user, Document document, DocumentVersion version) =>
+        eventBus.PublishAsync(new DocumentVersionUploadedIntegrationEvent
+        {
+            DocumentId = document.Id,
+            VersionId = version.VersionId,
+            TenantId = user.TenantId,
+            Title = document.Title,
+            Category = document.Category,
+            FileName = version.FileName,
+            VersionNumber = version.VersionNumber
+        });
 
     /// <summary>
     /// The blob is written before the database row, so a failed save would leave an object nothing references.
