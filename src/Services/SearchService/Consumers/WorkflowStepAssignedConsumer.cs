@@ -1,21 +1,23 @@
-using System;
-using System.Threading.Tasks;
 using MassTransit;
 using Contracts;
-using Elastic.Clients.Elasticsearch;
 using SearchService.Domain;
+using SearchService.Indexing;
 
 namespace SearchService.Consumers;
 
 public class WorkflowStepAssignedConsumer : IConsumer<WorkflowStepAssignedIntegrationEvent>
 {
-    private readonly ElasticsearchClient _esClient;
+    private readonly ISearchIndex _index;
 
-    public WorkflowStepAssignedConsumer(ElasticsearchClient esClient)
+    public WorkflowStepAssignedConsumer(ISearchIndex index)
     {
-        _esClient = esClient;
+        _index = index;
     }
 
+    /// <summary>
+    /// Indexing replaces the entry with the same id, so this is idempotent. A failure throws (see <see cref="SearchIndexException"/>)
+    /// so the bus retries the message; the old code ignored the response and acknowledged messages that were never indexed.
+    /// </summary>
     public async Task Consume(ConsumeContext<WorkflowStepAssignedIntegrationEvent> context)
     {
         var @event = context.Message;
@@ -25,9 +27,9 @@ public class WorkflowStepAssignedConsumer : IConsumer<WorkflowStepAssignedIntegr
             tenantId: @event.TenantId,
             title: $"Workflow Step: {@event.StepName}",
             description: $"Workflow instance active for {@event.EntityType} (ID: {@event.EntityId}) assigned to role {@event.AssignedRole}.",
-            type: "Workflow"
+            type: SearchItemTypes.Workflow
         );
 
-        await _esClient.IndexAsync(item, idx => idx.Index("legal-index"));
+        await _index.IndexAsync(item, context.CancellationToken);
     }
 }

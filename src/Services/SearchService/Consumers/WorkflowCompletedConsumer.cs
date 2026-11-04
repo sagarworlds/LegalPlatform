@@ -1,19 +1,17 @@
-using System;
-using System.Threading.Tasks;
 using MassTransit;
 using Contracts;
-using Elastic.Clients.Elasticsearch;
 using SearchService.Domain;
+using SearchService.Indexing;
 
 namespace SearchService.Consumers;
 
 public class WorkflowCompletedConsumer : IConsumer<WorkflowCompletedIntegrationEvent>
 {
-    private readonly ElasticsearchClient _esClient;
+    private readonly ISearchIndex _index;
 
-    public WorkflowCompletedConsumer(ElasticsearchClient esClient)
+    public WorkflowCompletedConsumer(ISearchIndex index)
     {
-        _esClient = esClient;
+        _index = index;
     }
 
     public async Task Consume(ConsumeContext<WorkflowCompletedIntegrationEvent> context)
@@ -25,9 +23,9 @@ public class WorkflowCompletedConsumer : IConsumer<WorkflowCompletedIntegrationE
             tenantId: @event.TenantId,
             title: $"Workflow Completed: {@event.Title}",
             description: $"Workflow instance for {@event.EntityType} {@event.EntityId} completed with status {@event.Status}.",
-            type: "Workflow"
+            type: SearchItemTypes.Workflow
         );
 
-        await _esClient.IndexAsync(item, idx => idx.Index("legal-index"));
+        await _index.IndexAsync(item, context.CancellationToken);
     }
 }

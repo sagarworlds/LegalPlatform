@@ -101,6 +101,7 @@ var notificationService = builder.AddProject<Projects.NotificationService>("noti
 
 var searchService = builder.AddProject<Projects.SearchService>("searchservice")
     .WithReference(elasticsearch.GetEndpoint("http"))
+    .WaitFor(elasticsearch)
     .WithReference(redis)
     .WaitFor(redis)
     .WithReference(rabbitmq)

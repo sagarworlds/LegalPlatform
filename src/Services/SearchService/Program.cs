@@ -10,6 +10,7 @@ using Elastic.Transport;
 using MassTransit;
 using SearchService.Consumers;
 using SearchService.Endpoints;
+using SearchService.Indexing;
 using EventBus;
 using ServiceDefaults.Security;
 
@@ -24,11 +25,14 @@ var elasticUri = builder.Configuration.GetConnectionString("elasticsearch") ?? "
 var settings = new ElasticsearchClientSettings(new Uri(elasticUri))
     .Authentication(new BasicAuthentication("elastic", "devpassword123"));
 builder.Services.AddSingleton(new ElasticsearchClient(settings));
+builder.Services.AddSingleton<ISearchIndex, ElasticSearchIndex>();
 
 builder.Services.AddEventBus("SearchService", builder.Configuration, x =>
 {
     x.AddConsumer<WorkflowStepAssignedConsumer>();
     x.AddConsumer<WorkflowCompletedConsumer>();
+    x.AddConsumer<CaseCreatedConsumer>();
+    x.AddConsumer<DocumentVersionUploadedConsumer>();
 });
 
 builder.Services.AddEndpointsApiExplorer();
