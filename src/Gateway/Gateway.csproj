@@ -7,7 +7,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Yarp.ReverseProxy" Version="2.2.0" />
+    <PackageReference Include="Yarp.ReverseProxy" Version="2.3.0" />
+    <!-- Lets the cluster addresses in appsettings.json ("http://identityservice") be the Aspire resource names. -->
+    <PackageReference Include="Microsoft.Extensions.ServiceDiscovery.Yarp" Version="10.11.0" />
   </ItemGroup>
 
   <ItemGroup>
