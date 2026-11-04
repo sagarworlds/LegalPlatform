@@ -12,8 +12,8 @@ public sealed record DocumentVersionResponse(
     int VersionNumber,
     string FileName,
     long FileSize,
-    string MIMEType,
-    string SHA256Hash,
+    string MimeType,
+    string Sha256Hash,
     Guid CreatedBy,
     DateTime CreatedDate,
     string ChangeComment,
@@ -34,7 +34,10 @@ public sealed record DocumentResponse(
     DocumentVersionResponse? CurrentVersion)
 {
     /// <summary>The document's <see cref="Document.Versions"/> must be loaded.</summary>
-    public static DocumentResponse From(Document d) =>
+    public static DocumentResponse From(Document d) => From(d, d.CurrentVersion);
+
+    /// <summary>For lists, where only each document's current version is loaded (not its whole history).</summary>
+    public static DocumentResponse From(Document d, DocumentVersion? current) =>
         new(d.Id, d.Title, d.Category, d.OwnerId, d.CreatedDate, d.Status,
-            d.CurrentVersion is null ? null : DocumentVersionResponse.From(d.CurrentVersion));
+            current is null ? null : DocumentVersionResponse.From(current));
 }

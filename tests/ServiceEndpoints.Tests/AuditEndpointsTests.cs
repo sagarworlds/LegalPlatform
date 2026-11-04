@@ -93,8 +93,86 @@ public class AuditEndpointsTests : IDisposable
         var response = await TestHttp.ExecuteAsync(result);
 
         response.StatusCode.Should().Be(200);
-        response.Body.Should().Contain("Record Count: 2");
+        response.ContentType.Should().StartWith("text/csv");
+        response.ContentDisposition.Should().Contain("attachment").And.Contain("audit-export-").And.Contain(".csv");
+        CsvLines(response.Body).Should().HaveCount(3, "a header and the two records of the caller's tenant");
         _bus.Of<AuditLogCreatedIntegrationEvent>().Should().ContainSingle(e => e.Action == "Export" && e.TenantId == TenantA);
+    }
+
+    private static string[] CsvLines(string csv) => csv.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+
+    [Fact]
+    public async Task The_export_is_real_csv_with_a_header_and_every_record_field()
+    {
+        using var db = _database.NewContext();
+        var response = await TestHttp.ExecuteAsync(await AuditEndpoints.ExportAuditLogsAsync(
+            new AuditEndpoints.ExportRequest("CSV", "Create", null, null, null),
+            TestUsers.Create(TenantA, Roles.ComplianceOfficer), TestHttp.NewContext(), db, _audit));
+
+        var lines = CsvLines(response.Body);
+        lines[0].Should().Be("Timestamp,TenantId,UserId,ServiceName,EntityType,EntityId,Action,Outcome,OldValues,NewValues,IPAddress,UserAgent,CorrelationId,TraceId,Hash");
+        lines.Should().HaveCount(2, "the Create filter leaves one record");
+        lines[1].Should().Contain(TenantA.ToString()).And.Contain(",Create,Success,");
+    }
+
+    [Theory]
+    [InlineData("pdf")]
+    [InlineData("")]
+    [InlineData("xlsx")]
+    public async Task An_unsupported_export_format_is_refused_instead_of_returning_a_fake_file(string format)
+    {
+        using var db = _database.NewContext();
+        var response = await TestHttp.ExecuteAsync(await AuditEndpoints.ExportAuditLogsAsync(
+            new AuditEndpoints.ExportRequest(format, null, null, null, null),
+            TestUsers.Create(TenantA, Roles.ComplianceOfficer), TestHttp.NewContext(), db, _audit));
+
+        response.StatusCode.Should().Be(400);
+        response.Body.Should().Contain("csv");
+        _bus.Published.Should().BeEmpty("a refused export is not an export");
+    }
+
+    [Fact]
+    public async Task An_export_larger_than_the_cap_is_refused_with_advice_to_narrow_the_filters()
+    {
+        using (var db = _database.NewContext())
+        {
+            db.AuditLogs.AddRange(Enumerable.Range(0, AuditEndpoints.MaxExportRows + 1)
+                .Select(i => new AuditLog(Guid.NewGuid(), TenantB, Guid.NewGuid(), "Svc", "Case", i.ToString(), "Bulk", "", "", "ip", "ua", "c", "t", "Success", "h")));
+            db.SaveChanges();
+        }
+
+        using var scope = _database.NewContext();
+        var response = await TestHttp.ExecuteAsync(await AuditEndpoints.ExportAuditLogsAsync(
+            new AuditEndpoints.ExportRequest("csv", "Bulk", null, null, null),
+            TestUsers.Create(TenantB, Roles.ComplianceOfficer), TestHttp.NewContext(), scope, _audit));
+
+        response.StatusCode.Should().Be(400);
+        response.Body.Should().Contain("Narrow the filters");
+        _bus.Published.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Queries_are_paged_and_bounded()
+    {
+        using (var db = _database.NewContext())
+        {
+            db.AuditLogs.AddRange(Enumerable.Range(0, 30)
+                .Select(i => new AuditLog(Guid.NewGuid(), TenantB, Guid.NewGuid(), "Svc", "Case", i.ToString(), "Page", "", "", "ip", "ua", "c", "t", "Success", "h")));
+            db.SaveChanges();
+        }
+        var reader = TestUsers.Create(TenantB, Roles.ComplianceOfficer);
+
+        async Task<int> CountAsync(int? from, int? size)
+        {
+            using var db = _database.NewContext();
+            var response = await TestHttp.ExecuteAsync(await AuditEndpoints.QueryAuditLogsAsync(reader, db, "Page", null, null, null, from, size));
+            return response.Json.GetArrayLength();
+        }
+
+        (await CountAsync(null, null)).Should().Be(30, "the default page is large enough for all 30");
+        (await CountAsync(0, 10)).Should().Be(10);
+        (await CountAsync(25, 10)).Should().Be(5, "the last, partial page");
+        (await CountAsync(0, 100_000)).Should().Be(30, "an oversized request is clamped to the maximum, not honoured");
     }
 
     [Fact]

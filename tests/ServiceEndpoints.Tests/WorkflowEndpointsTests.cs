@@ -123,6 +123,63 @@ public class WorkflowEndpointsTests : IDisposable
         _bus.Of<WorkflowStepAssignedIntegrationEvent>().Should().ContainSingle(e => e.AssignedRole == Roles.Attorney);
     }
 
+    private async Task<HttpResponseSnapshot> ListAsync(UserContext user, string? status = null, bool? mine = null, int? from = null, int? size = null)
+    {
+        using var db = _database.NewContext();
+        return await TestHttp.ExecuteAsync(await WorkflowEndpoints.ListWorkflowInstancesAsync(status, mine, from, size, user, db));
+    }
+
+    [Fact]
+    public async Task The_list_shows_where_each_workflow_is_waiting_and_whether_the_caller_can_act()
+    {
+        var templateId = await CreateTwoStepTemplateAsync();
+        await StartAsync(_attorney, templateId);
+
+        var asAttorney = (await ListAsync(_attorney)).Json.EnumerateArray().Single();
+        asAttorney.GetProperty("templateName").GetString().Should().Be("Contract review");
+        asAttorney.GetProperty("status").GetString().Should().Be("Pending");
+        asAttorney.GetProperty("currentStepName").GetString().Should().Be("Attorney review");
+        asAttorney.GetProperty("currentStepRole").GetString().Should().Be(Roles.Attorney);
+        asAttorney.GetProperty("canAction").GetBoolean().Should().BeTrue();
+        asAttorney.GetProperty("startedAt").ValueKind.Should().NotBe(System.Text.Json.JsonValueKind.Null);
+
+        (await ListAsync(_paralegal)).Json.EnumerateArray().Single().GetProperty("canAction").GetBoolean().Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task The_my_tasks_filter_returns_only_pending_workflows_waiting_on_a_role_the_caller_holds()
+    {
+        var templateId = await CreateTwoStepTemplateAsync();
+        var instanceId = (await StartAsync(_attorney, templateId)).Json.GetProperty("id").GetGuid();
+
+        (await ListAsync(_attorney, mine: true)).Json.GetArrayLength().Should().Be(1);
+        (await ListAsync(_paralegal, mine: true)).Json.GetArrayLength().Should().Be(0, "step 1 is for attorneys");
+
+        await ApproveAsync(_attorney, instanceId);
+
+        (await ListAsync(_attorney, mine: true)).Json.GetArrayLength().Should().Be(0, "step 2 is for paralegals now");
+        (await ListAsync(_paralegal, mine: true)).Json.GetArrayLength().Should().Be(1);
+
+        await ApproveAsync(_paralegal, instanceId);
+
+        (await ListAsync(_paralegal, mine: true)).Json.GetArrayLength().Should().Be(0, "a completed workflow is nobody's task");
+        (await ListAsync(_paralegal, status: "Approved")).Json.GetArrayLength().Should().Be(1);
+        (await ListAsync(_paralegal, status: "Pending")).Json.GetArrayLength().Should().Be(0);
+    }
+
+    [Fact]
+    public async Task The_list_never_shows_another_tenants_workflows_and_is_paged()
+    {
+        var templateId = await CreateTwoStepTemplateAsync();
+        await StartAsync(_attorney, templateId);
+        await StartAsync(_attorney, templateId);
+        await StartAsync(_attorney, templateId);
+
+        (await ListAsync(TestUsers.Create(TenantB, Roles.Attorney))).Json.GetArrayLength().Should().Be(0);
+        (await ListAsync(_attorney, size: 2)).Json.GetArrayLength().Should().Be(2);
+        (await ListAsync(_attorney, from: 2, size: 2)).Json.GetArrayLength().Should().Be(1);
+    }
+
     [Fact]
     public async Task Instance_details_are_serializable()
     {

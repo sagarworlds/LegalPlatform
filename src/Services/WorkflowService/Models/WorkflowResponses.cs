@@ -50,3 +50,20 @@ public sealed record WorkflowInstanceResponse(
             instance.WorkflowTemplate.Steps.OrderBy(s => s.StepOrder).Select(WorkflowStepResponse.From).ToList(),
             instance.HistoryEntries.OrderBy(h => h.ActionDate).Select(WorkflowHistoryResponse.From).ToList());
 }
+
+/// <summary>One row of the workflow list: enough to show a task and decide whether the caller may act on it.</summary>
+/// <param name="CurrentStepName">The step the workflow is waiting on (null if the template has no step with the current order).</param>
+/// <param name="CurrentStepRole">The role that may approve or reject that step.</param>
+/// <param name="CanAction">True when the workflow is pending and the caller holds the current step's role.</param>
+public sealed record WorkflowInstanceSummaryResponse(
+    Guid Id,
+    Guid WorkflowTemplateId,
+    string TemplateName,
+    string EntityType,
+    Guid EntityId,
+    string Status,
+    int CurrentStepOrder,
+    string? CurrentStepName,
+    string? CurrentStepRole,
+    DateTime? StartedAt,
+    bool CanAction);

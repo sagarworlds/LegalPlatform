@@ -16,6 +16,7 @@ using DocumentService.Storage;
 using Auditing;
 using EventBus.Abstractions;
 using Contracts;
+using ServiceDefaults.Paging;
 using ServiceDefaults.Security;
 
 namespace DocumentService.Endpoints;
@@ -27,6 +28,7 @@ public static class DocumentEndpoints
         // TenantMember rejects tokens without an organization claim (403) before any handler runs.
         var group = endpoints.MapGroup("/api/v1/documents").RequireAuthorization(Policies.TenantMember);
 
+        group.MapGet("/", ListDocumentsAsync);
         group.MapPost("/", UploadDocumentAsync).DisableAntiforgery();
         group.MapPost("/{id:guid}/versions", UploadNewVersionAsync).DisableAntiforgery();
         group.MapGet("/{id:guid}/versions", GetDocumentVersionsAsync);
@@ -35,6 +37,37 @@ public static class DocumentEndpoints
         group.MapGet("/{id:guid}/metadata", GetMetadataAsync);
 
         return endpoints;
+    }
+
+    /// <summary>The caller's tenant's documents, newest first, each with its current version only.</summary>
+    /// <param name="from">Documents to skip, for paging.</param>
+    /// <param name="size">Documents to return (1-100, default 20).</param>
+    internal static async Task<IResult> ListDocumentsAsync(
+        int? from,
+        int? size,
+        UserContext user,
+        DocumentDbContext dbContext)
+    {
+        var page = PageRequest.Of(from, size);
+
+        // Id breaks ties so pages stay stable when several documents share a creation time.
+        var documents = await dbContext.Documents
+            .AsNoTracking()
+            .Where(d => d.TenantId == user.TenantId)
+            .OrderByDescending(d => d.CreatedDate)
+            .ThenBy(d => d.Id)
+            .Skip(page.From)
+            .Take(page.Size)
+            .ToListAsync();
+
+        var ids = documents.Select(d => d.Id).ToList();
+        var currentVersions = await dbContext.DocumentVersions
+            .AsNoTracking()
+            .Where(v => v.IsCurrent && ids.Contains(v.DocumentId))
+            .ToListAsync();
+
+        return Results.Ok(documents.Select(d =>
+            DocumentResponse.From(d, currentVersions.FirstOrDefault(v => v.DocumentId == d.Id))));
     }
 
     // title/category/changeComment are bound from the multipart body ([FromForm]). Without the attribute, minimal APIs

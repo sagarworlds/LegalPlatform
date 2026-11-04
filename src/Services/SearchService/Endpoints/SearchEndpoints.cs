@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Logging;
 using SearchService.Indexing;
+using ServiceDefaults.Paging;
 using ServiceDefaults.Security;
 
 namespace SearchService.Endpoints;
@@ -39,14 +40,15 @@ public static class SearchEndpoints
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["q"] = ["A search text is required."] });
         }
 
-        // Results are always limited to the caller's tenant by the query itself; size and from are only bounded here
+        // Results are always limited to the caller's tenant by the query itself; paging is only bounded here
         // so one request cannot ask the cluster for an unbounded result set.
+        var page = PageRequest.Of(from, size, DefaultPageSize, MaxPageSize);
         var query = new SearchQuery(
             user.TenantId,
             q.Trim(),
             string.IsNullOrWhiteSpace(type) ? null : type,
-            Math.Max(from ?? 0, 0),
-            Math.Clamp(size ?? DefaultPageSize, 1, MaxPageSize));
+            page.From,
+            page.Size);
 
         try
         {

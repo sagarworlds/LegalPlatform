@@ -36,7 +36,11 @@ public static class TestHttp
 
         context.Response.Body.Position = 0;
         using var reader = new StreamReader(context.Response.Body, Encoding.UTF8);
-        return new HttpResponseSnapshot(context.Response.StatusCode, await reader.ReadToEndAsync());
+        return new HttpResponseSnapshot(
+            context.Response.StatusCode,
+            await reader.ReadToEndAsync(),
+            context.Response.ContentType,
+            context.Response.Headers.ContentDisposition.ToString());
     }
 
     /// <summary>A form-file as the framework binds an uploaded file.</summary>
@@ -51,7 +55,7 @@ public static class TestHttp
     }
 }
 
-public sealed record HttpResponseSnapshot(int StatusCode, string Body)
+public sealed record HttpResponseSnapshot(int StatusCode, string Body, string? ContentType = null, string? ContentDisposition = null)
 {
     public JsonElement Json => JsonDocument.Parse(Body).RootElement;
 }

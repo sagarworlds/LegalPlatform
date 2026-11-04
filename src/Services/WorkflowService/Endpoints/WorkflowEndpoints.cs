@@ -13,6 +13,7 @@ using WorkflowService.Models;
 using WorkflowService.Validation;
 using EventBus.Abstractions;
 using Contracts;
+using ServiceDefaults.Paging;
 using ServiceDefaults.Security;
 
 namespace WorkflowService.Endpoints;
@@ -28,6 +29,7 @@ public static class WorkflowEndpoints
         group.MapPost("/templates", CreateTemplateAsync)
             .RequireAuthorization(new AuthorizeAttribute { Roles = Roles.Admins });
         group.MapGet("/templates", GetTemplatesAsync);
+        group.MapGet("/instances", ListWorkflowInstancesAsync);
         group.MapPost("/instances", StartWorkflowInstanceAsync);
         group.MapGet("/instances/{id:guid}", GetWorkflowInstanceDetailsAsync);
         group.MapPost("/instances/{id:guid}/approve", ApproveStepAsync);
@@ -82,6 +84,63 @@ public static class WorkflowEndpoints
             .ToListAsync();
 
         return Results.Ok(templates.Select(WorkflowTemplateResponse.From));
+    }
+
+    /// <summary>The caller's tenant's workflows, newest first.</summary>
+    /// <param name="status">Only workflows in this status (Pending, Approved, Rejected).</param>
+    /// <param name="mine">When true, only pending workflows whose current step is assigned to a role the caller holds: the caller's task list.</param>
+    /// <param name="from">Workflows to skip, for paging.</param>
+    /// <param name="size">Workflows to return (1-100, default 20).</param>
+    internal static async Task<IResult> ListWorkflowInstancesAsync(
+        string? status,
+        bool? mine,
+        int? from,
+        int? size,
+        UserContext user,
+        WorkflowDbContext dbContext)
+    {
+        var page = PageRequest.Of(from, size);
+        var roles = user.Roles.ToList();
+
+        var query = dbContext.Instances.AsNoTracking().Where(i => i.TenantId == user.TenantId);
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            query = query.Where(i => i.Status == status);
+        }
+
+        if (mine == true)
+        {
+            query = query.Where(i => i.Status == "Pending" &&
+                i.WorkflowTemplate.Steps.Any(s => s.StepOrder == i.CurrentStepOrder && roles.Contains(s.AssignedRole)));
+        }
+
+        var rows = await query
+            .OrderByDescending(i => i.HistoryEntries.Min(h => (DateTime?)h.ActionDate))
+            .ThenBy(i => i.Id)
+            .Skip(page.From)
+            .Take(page.Size)
+            .Select(i => new
+            {
+                i.Id,
+                i.WorkflowTemplateId,
+                TemplateName = i.WorkflowTemplate.Name,
+                i.EntityType,
+                i.EntityId,
+                i.Status,
+                i.CurrentStepOrder,
+                Step = i.WorkflowTemplate.Steps
+                    .Where(s => s.StepOrder == i.CurrentStepOrder)
+                    .Select(s => new { s.StepName, s.AssignedRole })
+                    .FirstOrDefault(),
+                StartedAt = i.HistoryEntries.Min(h => (DateTime?)h.ActionDate)
+            })
+            .ToListAsync();
+
+        return Results.Ok(rows.Select(r => new WorkflowInstanceSummaryResponse(
+            r.Id, r.WorkflowTemplateId, r.TemplateName, r.EntityType, r.EntityId, r.Status, r.CurrentStepOrder,
+            r.Step?.StepName, r.Step?.AssignedRole, r.StartedAt,
+            CanAction: r.Status == "Pending" && r.Step is not null && user.IsInRole(r.Step.AssignedRole))));
     }
 
     public record StartWorkflowRequest(Guid TemplateId, string EntityType, Guid EntityId);

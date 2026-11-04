@@ -74,6 +74,61 @@ public class DocumentEndpointsTests : IDisposable
         version.SHA256Hash.Should().HaveLength(64);
     }
 
+    private async Task<HttpResponseSnapshot> ListAsync(UserContext user, int? from = null, int? size = null)
+    {
+        using var db = _database.NewContext();
+        return await TestHttp.ExecuteAsync(await DocumentEndpoints.ListDocumentsAsync(from, size, user, db));
+    }
+
+    [Fact]
+    public async Task A_version_is_serialized_with_the_field_names_clients_read()
+    {
+        // System.Text.Json camel-cases an acronym followed by digits oddly ("SHA256Hash" becomes "shA256Hash"), so the
+        // property is named Sha256Hash to produce the plain "sha256Hash" the portal's model reads.
+        await UploadAsync();
+
+        var response = await ListAsync(_user);
+
+        var version = response.Json.EnumerateArray().Single().GetProperty("currentVersion");
+        version.GetProperty("sha256Hash").GetString().Should().HaveLength(64);
+        version.GetProperty("mimeType").GetString().Should().NotBeNullOrEmpty();
+        version.GetProperty("fileSize").GetInt64().Should().BeGreaterThan(0);
+        response.Body.Should().NotContain("shA256Hash");
+    }
+
+    [Fact]
+    public async Task The_list_shows_each_document_with_only_its_current_version()
+    {
+        var first = (await UploadAsync(title: "First")).Json.GetProperty("documentId").GetGuid();
+        await UploadVersionAsync(_user, first, "second version");
+        await UploadAsync(fileName: "other.pdf", title: "Second");
+
+        var response = await ListAsync(_user);
+
+        response.StatusCode.Should().Be(200, response.Body);
+        var documents = response.Json.EnumerateArray().ToList();
+        documents.Should().HaveCount(2);
+        var listed = documents.Single(d => d.GetProperty("id").GetGuid() == first);
+        listed.GetProperty("currentVersion").GetProperty("versionNumber").GetInt32().Should().Be(2);
+        response.Body.Should().NotContainEquivalentOf("storagePath");
+    }
+
+    [Fact]
+    public async Task The_list_only_contains_the_callers_tenant_and_pages_newest_first()
+    {
+        await UploadAsync(title: "Older");
+        await Task.Delay(5);
+        await UploadAsync(fileName: "b.pdf", title: "Newer");
+
+        (await ListAsync(TestUsers.Create(TenantB, Roles.Attorney))).Json.GetArrayLength().Should().Be(0);
+
+        var titles = (await ListAsync(_user)).Json.EnumerateArray().Select(d => d.GetProperty("title").GetString()).ToList();
+        titles.Should().Equal("Newer", "Older");
+
+        var secondPage = await ListAsync(_user, from: 1, size: 1);
+        secondPage.Json.EnumerateArray().Select(d => d.GetProperty("title").GetString()).Should().Equal("Older");
+    }
+
     [Fact]
     public async Task Upload_and_new_versions_announce_the_document_for_search()
     {

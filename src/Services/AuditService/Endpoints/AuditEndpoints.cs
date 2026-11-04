@@ -10,6 +10,9 @@ using Microsoft.EntityFrameworkCore;
 using AuditService.Infrastructure;
 using AuditService.Domain;
 using Auditing;
+using System.Text;
+using AuditService.Export;
+using ServiceDefaults.Paging;
 using ServiceDefaults.Security;
 
 namespace AuditService.Endpoints;
@@ -22,6 +25,12 @@ public static class AuditEndpoints
     /// </summary>
     private const string AuditReaderRoles =
         Roles.SystemAdmin + "," + Roles.ComplianceOfficer + "," + Roles.SecurityAuditor + "," + Roles.OrganizationAdmin;
+
+    public const int DefaultPageSize = 100;
+    public const int MaxPageSize = 500;
+
+    /// <summary>The largest export. Larger result sets must be narrowed with filters rather than loaded into memory in one go.</summary>
+    public const int MaxExportRows = 10_000;
 
     public static IEndpointRouteBuilder MapAuditEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -43,16 +52,24 @@ public static class AuditEndpoints
         string? action,
         string? entityType,
         string? entityId,
-        Guid? userIdFilter)
+        Guid? userIdFilter,
+        int? from = null,
+        int? size = null)
     {
         if (!TryScopeToCaller(dbContext.AuditLogs, user, out var scoped, out var denied))
         {
             return denied;
         }
 
+        var page = PageRequest.Of(from, size, DefaultPageSize, MaxPageSize);
         var query = ApplyFilters(scoped, action, entityType, entityId, userIdFilter);
 
-        var logs = await query.OrderByDescending(a => a.Timestamp).ToListAsync();
+        var logs = await query
+            .OrderByDescending(a => a.Timestamp)
+            .ThenBy(a => a.Id)
+            .Skip(page.From)
+            .Take(page.Size)
+            .ToListAsync();
         return Results.Ok(logs);
     }
 
@@ -70,9 +87,25 @@ public static class AuditEndpoints
             return denied;
         }
 
+        if (!string.Equals(request.Format, "csv", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["format"] = ["Only 'csv' is supported."] });
+        }
+
         var query = ApplyFilters(scoped, request.Action, request.EntityType, request.EntityId, request.UserIdFilter);
 
-        var logs = await query.OrderByDescending(a => a.Timestamp).ToListAsync();
+        var logs = await query
+            .OrderByDescending(a => a.Timestamp)
+            .ThenBy(a => a.Id)
+            .Take(MaxExportRows + 1)
+            .ToListAsync();
+        if (logs.Count > MaxExportRows)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Too many records to export",
+                detail: $"More than {MaxExportRows:N0} audit records match. Narrow the filters (action, entity, user) and export again.");
+        }
 
         await audit.PublishAsync(httpContext, AuditEntry.By(user,
             entityType: "AuditLog", entityId: "All", action: "Export",
@@ -81,8 +114,10 @@ public static class AuditEndpoints
         // Nothing else changed, but the outbox row holding the export's audit event only exists once it is saved.
         await dbContext.SaveChangesAsync();
 
-        var exportContent = $"Audit Log Export ({request.Format})\nGenerated: {DateTime.UtcNow:O}\nRecord Count: {logs.Count}\n";
-        return Results.Text(exportContent);
+        return Results.File(
+            Encoding.UTF8.GetBytes(AuditCsvWriter.Write(logs)),
+            "text/csv; charset=utf-8",
+            $"audit-export-{DateTime.UtcNow:yyyyMMdd-HHmmss}.csv");
     }
 
     /// <summary>
