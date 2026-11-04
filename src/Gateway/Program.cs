@@ -1,5 +1,4 @@
-using Microsoft.AspNetCore.RateLimiting;
-using System.Threading.RateLimiting;
+using Gateway.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -16,18 +15,7 @@ builder.Services.AddCors(options =>
     });
 });
 
-builder.Services.AddRateLimiter(options =>
-{
-    options.AddFixedWindowLimiter("FixedWindowPolicy", opt =>
-    {
-        opt.PermitLimit = 100;
-        opt.Window = TimeSpan.FromMinutes(1);
-        opt.QueueLimit = 10;
-        opt.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-    });
-
-    options.RejectionStatusCode = 429;
-});
+builder.Services.AddGatewayRateLimiting();
 
 // The clusters in appsettings.json name services by their Aspire resource name ("http://identityservice"). YARP does not
 // use the HttpClient service discovery from AddServiceDefaults, so its destinations are resolved explicitly: Aspire passes

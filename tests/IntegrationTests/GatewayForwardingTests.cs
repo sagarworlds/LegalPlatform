@@ -25,30 +25,17 @@ public sealed class GatewayWithUpstreamsFixture : IAsyncLifetime
         "workflowservice", "notificationservice", "searchservice", "reportingservice", "auditservice",
     ];
 
-    private readonly List<WebApplication> _upstreams = [];
+    private TestUpstreams? _upstreams;
     private WebApplicationFactory<Program>? _gateway;
 
     public HttpClient Client { get; private set; } = null!;
 
     public async Task InitializeAsync()
     {
-        var endpoints = new Dictionary<string, string?>();
-
-        foreach (var name in ServiceNames)
-        {
-            var upstream = WebApplication.CreateBuilder().Build();
-            upstream.Urls.Add("http://127.0.0.1:0");
-            // Every upstream answers with its own name, so a test can tell which one the gateway chose.
-            upstream.MapFallback(async context => await context.Response.WriteAsync(name));
-            await upstream.StartAsync();
-
-            _upstreams.Add(upstream);
-            var address = upstream.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
-            endpoints[$"services:{name}:http:0"] = address;
-        }
+        _upstreams = await TestUpstreams.StartAsync(ServiceNames);
 
         _gateway = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
-            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(endpoints)));
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(_upstreams.Endpoints)));
         Client = _gateway.CreateClient();
     }
 
@@ -57,10 +44,46 @@ public sealed class GatewayWithUpstreamsFixture : IAsyncLifetime
         Client.Dispose();
         _gateway?.Dispose();
 
-        foreach (var upstream in _upstreams)
+        if (_upstreams is not null)
         {
-            await upstream.StopAsync();
-            await upstream.DisposeAsync();
+            await _upstreams.DisposeAsync();
+        }
+    }
+}
+
+/// <summary>One real HTTP upstream per service name, each answering every request with its own name.</summary>
+public sealed class TestUpstreams : IAsyncDisposable
+{
+    private readonly List<WebApplication> _apps = [];
+
+    /// <summary>The addresses in the form Aspire's <c>services__{name}__http__0</c> variables become in configuration.</summary>
+    public Dictionary<string, string?> Endpoints { get; } = [];
+
+    public static async Task<TestUpstreams> StartAsync(IEnumerable<string> serviceNames)
+    {
+        var upstreams = new TestUpstreams();
+
+        foreach (var name in serviceNames)
+        {
+            var app = WebApplication.CreateBuilder().Build();
+            app.Urls.Add("http://127.0.0.1:0");
+            app.MapFallback(async context => await context.Response.WriteAsync(name));
+            await app.StartAsync();
+
+            upstreams._apps.Add(app);
+            upstreams.Endpoints[$"services:{name}:http:0"] =
+                app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+        }
+
+        return upstreams;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var app in _apps)
+        {
+            await app.StopAsync();
+            await app.DisposeAsync();
         }
     }
 }
