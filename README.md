@@ -42,21 +42,23 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 - **Zero-Trust JWT**: Microservices decode and validate JWT signatures locally using a shared cryptographical secret.
 
 ### 2. Document & Case Management
-- **Hybrid Versioning**: DB metadata matches PostgreSQL while physical files store immutably in a local S3-compatible **MinIO** container.
+- **Hybrid Versioning**: DB metadata matches PostgreSQL while physical files store immutably in a local S3-compatible **MinIO** container. `GET /api/v1/documents?from=0&size=20` lists the tenant's documents (newest first, `size` capped at 100), each with its current version; `GET /api/v1/documents/{id}/versions` lists a document's history.
 - **Timeline Forensics**: Cases maintain a chronological note feed capturing legal actions with user stamps.
 
 ### 3. Asynchronous Workflow Engine
 - Approving a sequential workflow step updates statuses and emits RabbitMQ integration events.
+- **Listing**: `GET /api/v1/workflows/instances?status=Pending&mine=true&from=0&size=20` lists the tenant's workflows. `mine=true` keeps only pending workflows whose current step is assigned to a role the caller holds, and every row carries `canAction` (pending and the caller holds the step's role), which is what the portal uses to decide whether to offer Approve/Reject.
 - **Notification Routing**: Resolves events and dispatches database alerts, simulated emails (via **Mailpit**), or mock Slack hooks.
 
 ### 4. Search & Analytics
 - **Fuzzy Search**: Multi-match queries powered by **Elasticsearch 8.11.1** (basic authentication enabled). Workflows, cases and documents are indexed from integration events (type filter: `Workflow`, `Case`, `Document`). Results are always limited to the caller's tenant; `GET /api/v1/search?q=...&type=...&from=0&size=20` pages with `size` capped at 100.
-- **Read-Model Dashboard**: Eventual consistency metric aggregates (assigned vs completed workflow stats) queried from reporting DB.
+- **Read-Model Dashboard**: Eventual consistency metric aggregates (assigned vs completed workflow stats) queried from reporting DB. `workflowsAssigned` counts workflow *steps* that were assigned and `workflowsCompleted` counts workflows that finished (approved or rejected), so their ratio (`completionRate`) compares unlike things; the portal shows the two counts and not the rate.
 
 ### 5. Centralized Audit Trail
 - **Immutable DbContext**: Database context rejects all updates/deletes in the application layer, guaranteeing write-once persistence.
 - **Tamper Detection**: Computes a SHA-256 integrity hash of audit fields on insertion.
 - **Forensic Access**: Server-side tenant-filtering checks caller role claims (`SystemAdmin` gets global scope; `ComplianceOfficer`, `SecurityAuditor` and `OrganizationAdmin` scope to their own tenant). Export actions are themselves audited.
+- **Query and export**: `GET /api/v1/audit` takes `action`, `entityType`, `entityId`, `from` and `size` (default 100, at most 500). `POST /api/v1/audit/export` with `{ "format": "csv", ...filters }` returns a real RFC 4180 CSV file (`text/csv`); it is refused with `400` above 10,000 matching records (narrow the filters) or for any format other than `csv`. Cells that start with `=`, `+`, `-` or `@` are prefixed with `'` so a spreadsheet does not run them as formulas. Records reach the trail through the event bus, so an action (including the export itself) can take a moment to appear.
 
 ### 6. Roles, Tenancy & Access Rules
 - **One role list**: `ServiceDefaults.Security.Roles` is the single source of truth (`SystemAdmin`, `OrganizationAdmin`, `ComplianceOfficer`, `SecurityAuditor`, `Attorney`, `Paralegal`, `Client`, `User`). IdentityService seeds all of them; every service authorizes against the same constants.
@@ -76,6 +78,13 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 - **Retry and error queues**: A failing consumer is retried five times with exponential back-off (200 ms up to 30 s). A message that still fails is moved to `<queue>_error` in RabbitMQ instead of being lost; inspect and replay it from there. A notification that cannot be delivered (for example Mailpit is down) fails the message the same way.
 - **One queue per service**: Queue names are prefixed with the service (`user-service-user-registered`, `notification-service-user-registered`). Without the prefix, services that each had a consumer of the same name shared one queue, and every event reached only one of them.
 - **Search index**: `legal-items-v1` has an explicit mapping (tenant id and type are keywords). If you ran an earlier build, its `legal-index` index (dynamic mapping, where tenant filtering matched nothing) is no longer used and can be deleted.
+
+### 8. Web Portal
+- **Real sign-in**: The portal signs in against `POST /api/v1/identity/login`. Who you are, your roles and your organization are read from the access token the server issued; there is no role simulation and no registration form in the browser. The session lives in `sessionStorage` (it ends with the tab). When a call fails with `401` the portal refreshes the token once (concurrent failures share one refresh) and repeats the call; if the refresh fails it signs out. The token is only sent to the gateway.
+- **Role-aware navigation**: Pages the user's roles cannot use are not offered (Audit Logs for `SystemAdmin`, `OrganizationAdmin`, `ComplianceOfficer`, `SecurityAuditor`; template creation for `SystemAdmin`/`OrganizationAdmin`). This is a convenience only: every service enforces the same rules and answers `403` regardless.
+- **Pages**: Dashboard; Cases (list, create, timeline, add note); Documents (list, upload, version history, upload a new version, download current or any version); Workflows (My tasks / All / Pending / Approved / Rejected, start a workflow for a case or document, approve or reject with a comment) and Workflow templates; Search (type filter, "Load more"); Notifications (mark read); Audit trail (filters, paging, Refresh, Export CSV).
+- **Errors**: Failures are shown in words (the service's own explanation for `400`/`403`/`409`/`503`, a plain message for an unreachable server or rate limiting) rather than a raw response.
+- **Known limits**: A new case takes the client as a GUID (there is no client directory service yet), and the cases list is not paged.
 
 ---
 
@@ -108,6 +117,7 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
       ├── Identity.Tests/        # JWT Authentication unit tests
       ├── ServiceEndpoints.Tests/# Endpoint tests on in-memory SQLite: persistence, JSON, tenancy, roles
       └── IntegrationTests/      # WebApplicationFactory gateway routing tests
+      (the portal's own Karma/Jasmine specs live next to its code in src/WebPortal/src/app)
 ```
 
 ---
@@ -144,12 +154,20 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
    ```powershell
    npm start
    ```
-4. Open [http://localhost:4200](http://localhost:4200) in your browser. Use the Simulated Profiles panel to test different user access contexts.
+4. Open [http://localhost:4200](http://localhost:4200). The sign-in form is pre-filled in development with the seeded administrator (`admin@legal.com` / `devpassword123`). To see what other roles can do, have a `SystemAdmin` register a user and assign roles (`PUT /api/v1/identity/users/{id}/roles` and `/organization`, see section 6) and sign in as that user.
+
+The portal talks to the gateway at the address in `src/WebPortal/src/environments/environment.ts` (`gatewayUrl`, default `http://localhost:5000`). Set `gatewayUrl` in `environment.prod.ts` before a production build (`npm run build`).
 
 ### Step 3: Running Tests
 Run all unit and integration tests:
 ```powershell
 dotnet test
 ```
+Run the portal's tests (headless Chrome, no watch mode):
+```powershell
+cd src/WebPortal
+npm run test:ci
+```
+`test:ci` uses a `ChromeHeadlessCI` launcher (`karma.conf.js`) that starts Chrome with `--no-sandbox`, which containers and CI runners need; set `CHROME_BIN` if Chrome is not on the default path.
 
 > **Database schema note:** services create their schema with `EnsureCreated` in Development, which never alters an existing database. If you keep a persistent Postgres volume, drop the databases once after pulling this change (Documents no longer have a `CurrentVersionId` column, workflow templates gained a `TenantId` column, the case-number unique index is now per tenant, and every service database gained the `OutboxMessage`, `OutboxState` and `InboxState` tables). The default Aspire containers are ephemeral, so a normal restart is enough.
