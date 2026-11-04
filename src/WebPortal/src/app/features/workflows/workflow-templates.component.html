@@ -1,0 +1,79 @@
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+  <div class="lg:col-span-2 space-y-6">
+    <div class="flex flex-wrap justify-between items-center gap-3">
+      <h1 class="page-title">Workflow templates</h1>
+      <a routerLink="/workflows" class="btn-secondary">Back to workflows</a>
+    </div>
+
+    <app-error-banner [message]="error()" (dismissed)="error.set('')" />
+
+    @if (loading()) {
+      <p class="muted">Loading...</p>
+    } @else if (templates().length === 0) {
+      <p class="muted" data-testid="empty">No templates yet.</p>
+    }
+
+    <div class="grid gap-4">
+      @for (t of templates(); track t.id) {
+        <section class="card" data-testid="template">
+          <div class="flex justify-between items-start gap-3">
+            <h2 class="font-bold text-slate-200">{{ t.name }}</h2>
+            <span class="badge">v{{ t.version }}</span>
+          </div>
+          @if (t.description) {
+            <p class="text-xs text-slate-400 mt-1">{{ t.description }}</p>
+          }
+          <ol class="mt-3 space-y-1">
+            @for (step of t.steps; track step.stepId) {
+              <li class="text-xs text-slate-300"><span class="font-mono text-slate-500">{{ step.stepOrder }}.</span> {{ step.stepName }} <span class="muted">· {{ step.assignedRole }} · {{ step.dueInDays }} days</span></li>
+            }
+          </ol>
+        </section>
+      }
+    </div>
+  </div>
+
+  @if (canEdit()) {
+    <section class="card self-start" aria-labelledby="new-template">
+      <h2 id="new-template" class="text-sm font-bold text-slate-200 mb-4">New template</h2>
+      <form (ngSubmit)="create()" class="space-y-3">
+        <div>
+          <label for="tpl-name" class="label">Name</label>
+          <input id="tpl-name" name="name" type="text" class="input" [(ngModel)]="name" />
+        </div>
+        <div>
+          <label for="tpl-description" class="label">Description</label>
+          <input id="tpl-description" name="description" type="text" class="input" [(ngModel)]="description" />
+        </div>
+
+        <fieldset class="space-y-3">
+          <legend class="label">Steps, in order</legend>
+          @for (step of steps; track $index) {
+            <div class="p-3 bg-slate-950/80 border border-slate-800 rounded-lg space-y-2" data-testid="step-editor">
+              <label class="sr-only" [attr.for]="'step-name-' + $index">Step {{ $index + 1 }} name</label>
+              <input [id]="'step-name-' + $index" [name]="'stepName' + $index" type="text" class="input" placeholder="Step name" [(ngModel)]="step.stepName" />
+              <div class="flex gap-2">
+                <label class="sr-only" [attr.for]="'step-role-' + $index">Step {{ $index + 1 }} role</label>
+                <select [id]="'step-role-' + $index" [name]="'stepRole' + $index" class="input" [(ngModel)]="step.assignedRole">
+                  @for (role of roles; track role) {
+                    <option [value]="role">{{ role }}</option>
+                  }
+                </select>
+                <label class="sr-only" [attr.for]="'step-days-' + $index">Step {{ $index + 1 }} days to complete</label>
+                <input [id]="'step-days-' + $index" [name]="'stepDays' + $index" type="number" min="0" class="input w-20" [(ngModel)]="step.dueInDays" />
+              </div>
+              @if (steps.length > 1) {
+                <button type="button" class="text-xs text-rose-400 hover:text-rose-300" (click)="removeStep($index)">Remove step</button>
+              }
+            </div>
+          }
+          <button type="button" class="btn-secondary" (click)="addStep()">Add step</button>
+        </fieldset>
+
+        <button type="submit" class="btn-primary w-full" [disabled]="saving()">Create template</button>
+      </form>
+    </section>
+  } @else {
+    <p class="muted self-start">Only administrators can create templates.</p>
+  }
+</div>
