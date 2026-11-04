@@ -50,7 +50,7 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 - **Notification Routing**: Resolves events and dispatches database alerts, simulated emails (via **Mailpit**), or mock Slack hooks.
 
 ### 4. Search & Analytics
-- **Fuzzy Search**: Real-time multi-match queries powered by **Elasticsearch 8.11.1** (basic authentication enabled).
+- **Fuzzy Search**: Multi-match queries powered by **Elasticsearch 8.11.1** (basic authentication enabled). Workflows, cases and documents are indexed from integration events (type filter: `Workflow`, `Case`, `Document`). Results are always limited to the caller's tenant; `GET /api/v1/search?q=...&type=...&from=0&size=20` pages with `size` capped at 100.
 - **Read-Model Dashboard**: Eventual consistency metric aggregates (assigned vs completed workflow stats) queried from reporting DB.
 
 ### 5. Centralized Audit Trail
@@ -68,6 +68,14 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 - **JWT configuration**: `JwtSettings:Secret`, `Issuer` and `Audience` are required by every service and there are no built-in defaults; a missing value or a secret under 32 characters stops the service at startup. `ExpiryInMinutes` is optional (default 60). The committed `appsettings.json` value is a local-development key only; override it (for example with the `JwtSettings__Secret` environment variable) in any shared environment.
 - **Audit events**: services record their audit trail through `IAuditPublisher` (`src/BuildingBlocks/Auditing`), which adds the service name and request details (IP, user agent, correlation id) to every event.
 - **Development admin**: In the `Development` environment IdentityService seeds `admin@legal.com` / `devpassword123` as a `SystemAdmin` (see `src/Services/IdentityService/appsettings.Development.json`). Change or remove it for any shared environment.
+
+### 7. Reliable Messaging
+- **Transactional outbox**: Services that write to a database publish events through MassTransit's EF Core outbox. An event is stored in the service's own database by the same `SaveChanges` as the data it describes, then delivered to RabbitMQ in the background. A change and its events therefore commit or fail together, and a RabbitMQ outage no longer fails requests: the data is saved, the events wait in the outbox, and they are delivered when the broker is back.
+- **Handler rule**: publish *before* the single `SaveChanges`, and call `SaveChanges` even when a handler only publishes (for example an audited download). An event that is published but never saved is never sent. The one exception is registration: ASP.NET Identity commits the account itself, so `UserRegistered` is staged right after it and a crash between the two commits would lose that event.
+- **Inbox and idempotent consumers**: Each consumed message is recorded in an inbox table, so a redelivered message is not processed twice. Consumers are also idempotent on their own (audit records, metrics and profiles are keyed by the event or user id).
+- **Retry and error queues**: A failing consumer is retried five times with exponential back-off (200 ms up to 30 s). A message that still fails is moved to `<queue>_error` in RabbitMQ instead of being lost; inspect and replay it from there. A notification that cannot be delivered (for example Mailpit is down) fails the message the same way.
+- **One queue per service**: Queue names are prefixed with the service (`user-service-user-registered`, `notification-service-user-registered`). Without the prefix, services that each had a consumer of the same name shared one queue, and every event reached only one of them.
+- **Search index**: `legal-items-v1` has an explicit mapping (tenant id and type are keywords). If you ran an earlier build, its `legal-index` index (dynamic mapping, where tenant filtering matched nothing) is no longer used and can be deleted.
 
 ---
 
@@ -144,4 +152,4 @@ Run all unit and integration tests:
 dotnet test
 ```
 
-> **Database schema note:** services create their schema with `EnsureCreated` in Development, which never alters an existing database. If you keep a persistent Postgres volume, drop the databases once after pulling this change (Documents no longer have a `CurrentVersionId` column, workflow templates gained a `TenantId` column, and the case-number unique index is now per tenant). The default Aspire containers are ephemeral, so a normal restart is enough.
+> **Database schema note:** services create their schema with `EnsureCreated` in Development, which never alters an existing database. If you keep a persistent Postgres volume, drop the databases once after pulling this change (Documents no longer have a `CurrentVersionId` column, workflow templates gained a `TenantId` column, the case-number unique index is now per tenant, and every service database gained the `OutboxMessage`, `OutboxState` and `InboxState` tables). The default Aspire containers are ephemeral, so a normal restart is enough.
