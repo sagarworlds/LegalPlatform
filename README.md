@@ -37,8 +37,8 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 ## Key Features
 
 ### 1. Unified Gateway Routing & Security
-- **YARP Reverse Proxy**: Exposes all services on a single port (`5000`) with CORS allowed for client development.
-- **Centralized Rate Limiting**: Protects backend services using a `FixedWindowPolicy` mapping to max 100 requests per minute.
+- **YARP Reverse Proxy**: Exposes all services on a single port (`5000`) with CORS allowed for client development. The routes in `src/Gateway/appsettings.json` point at the Aspire resource names (`http://identityservice`), which the gateway resolves through service discovery from the `services__{name}__http__0` variables Aspire sets, so no ports are configured anywhere. A route whose service has no address answers `502`.
+- **Per-client Rate Limiting**: Each client address gets its own fixed window of 100 requests per minute (with 10 more allowed to wait for the next window); a client over its limit gets `429` and other clients are unaffected. Tune it with the `RateLimiting` section (`PermitLimit`, `WindowSeconds`, `QueueLimit`); a value that cannot work stops the gateway at startup. Behind a reverse proxy or load balancer the gateway sees the proxy's address, so enable forwarded headers (`ASPNETCORE_FORWARDEDHEADERS_ENABLED=true`) or every client behind it shares one window.
 - **Zero-Trust JWT**: Microservices decode and validate JWT signatures locally using a shared cryptographical secret.
 
 ### 2. Document & Case Management
@@ -86,6 +86,20 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 - **Errors**: Failures are shown in words (the service's own explanation for `400`/`403`/`409`/`503`, a plain message for an unreachable server or rate limiting) rather than a raw response.
 - **Known limits**: A new case takes the client as a GUID (there is no client directory service yet), and the cases list is not paged.
 
+### 9. Database Schema & Migrations
+- **Migrations, in every environment**: Each service's schema comes from the EF Core migrations compiled into it (`src/Services/*/Migrations`). A service applies its pending migrations when it starts, creating the database first if needed, and logs what it applied. `EnsureCreated`, used before, created nothing outside Development and could never change an existing database. EF Core takes a lock while migrating, so several instances starting at once are safe.
+- **Migrating separately**: Set `Database:MigrateOnStartup=false` (environment variable `Database__MigrateOnStartup`) to skip the startup migration when your deployment applies migrations as its own step. Any value other than `true`/`false` stops the service instead of being guessed.
+- **Changing a model**: Add a migration in the same change, from the repository root (`dotnet tool restore` installs the pinned `dotnet-ef`). The tool starts the service to find its context, so give it the connection strings (nothing is contacted while scaffolding):
+  ```powershell
+  dotnet tool restore
+  ${env:ConnectionStrings__case-db} = "Host=localhost;Database=case_db;Username=postgres;Password=x"
+  ${env:ConnectionStrings__rabbitmq} = "amqp://guest:guest@localhost:5672"
+  dotnet ef migrations add AddSomething --project src/Services/CaseService --startup-project src/Services/CaseService --context CaseDbContext --output-dir Migrations
+  ```
+  The connection string key is the database's Aspire name (`audit-db`, `case-db`, `document-db`, `identity-db`, `notification-db`, `organization-db`, `reporting-db`, `user-db`, `workflow-db`). For Identity pass `--context IdentityService.Infrastructure.IdentityDbContext`, because ASP.NET Identity has a type with the same short name. `MigrationsTests` fails if a model changes without a migration.
+- **Databases made by older builds**: A database created by the old `EnsureCreated` code has tables but no migration history, so the service stops at startup with a message saying so. Drop that database once and start again. (The default Aspire containers are ephemeral, so a normal restart already gives you fresh databases.)
+- **First administrator in production**: Identity always seeds the roles, but it only creates an administrator when `BootstrapAdmin` is configured, which `appsettings.Development.json` does. For the first start of a real deployment supply `BootstrapAdmin__Email` and `BootstrapAdmin__Password` (and optionally `BootstrapAdmin__OrganizationId`), then remove them.
+
 ---
 
 ## Scaffolding Layout
@@ -100,6 +114,7 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
  │    │    ├── Auditing/         # IAuditPublisher: one place that builds audit events
  │    │    ├── Contracts/        # Integration Event definitions
  │    │    ├── EventBus/         # MassTransit RabbitMQ wrappers
+ │    │    ├── Persistence/      # Applies each service's EF Core migrations at startup
  │    │    └── SharedKernel/     # AggregateRoot, Entity, and ValueObject patterns
  │    ├── Services/
  │    │    ├── IdentityService/  # Users Authentication (Identity, JWT tokens)
@@ -170,4 +185,4 @@ npm run test:ci
 ```
 `test:ci` uses a `ChromeHeadlessCI` launcher (`karma.conf.js`) that starts Chrome with `--no-sandbox`, which containers and CI runners need; set `CHROME_BIN` if Chrome is not on the default path.
 
-> **Database schema note:** services create their schema with `EnsureCreated` in Development, which never alters an existing database. If you keep a persistent Postgres volume, drop the databases once after pulling this change (Documents no longer have a `CurrentVersionId` column, workflow templates gained a `TenantId` column, the case-number unique index is now per tenant, and every service database gained the `OutboxMessage`, `OutboxState` and `InboxState` tables). The default Aspire containers are ephemeral, so a normal restart is enough.
+> **Database schema note:** services build their schema with EF Core migrations (see section 9). If you keep a persistent Postgres volume that an earlier build created with `EnsureCreated`, drop those databases once; the service tells you so at startup. The default Aspire containers are ephemeral, so a normal restart is enough.
