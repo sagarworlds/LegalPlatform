@@ -8,6 +8,7 @@
     <Project Path="src/BuildingBlocks/Auditing/Auditing.csproj" />
     <Project Path="src/BuildingBlocks/Contracts/Contracts.csproj" />
     <Project Path="src/BuildingBlocks/EventBus/EventBus.csproj" />
+    <Project Path="src/BuildingBlocks/Persistence/Persistence.csproj" />
     <Project Path="src/BuildingBlocks/SharedKernel/SharedKernel.csproj" />
   </Folder>
   <Folder Name="/src/Services/">

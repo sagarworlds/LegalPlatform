@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\BuildingBlocks\Auditing\Auditing.csproj" />
+    <ProjectReference Include="..\..\src\BuildingBlocks\Persistence\Persistence.csproj" />
     <ProjectReference Include="..\..\src\ServiceDefaults\ServiceDefaults.csproj" />
     <ProjectReference Include="..\..\src\Services\AuditService\AuditService.csproj" />
     <ProjectReference Include="..\..\src\Services\CaseService\CaseService.csproj" />

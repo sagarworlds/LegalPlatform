@@ -6,12 +6,19 @@ using ServiceDefaults.Security;
 
 namespace IdentityService.Infrastructure;
 
+/// <summary>Creates the reference data Identity needs at startup. Safe to run repeatedly.</summary>
+public interface IIdentityDataSeeder
+{
+    /// <exception cref="InvalidOperationException">A role or the bootstrap administrator could not be created.</exception>
+    Task SeedAsync();
+}
+
 /// <summary>
 /// Seeds the reference data Identity needs to be usable: every role in <see cref="Roles"/> and, when configured,
 /// a bootstrap SystemAdmin. Without a first administrator there is no way to assign roles, so the audit trail and
 /// every other admin-only feature would be unreachable.
 /// </summary>
-public sealed class IdentityDataSeeder
+public sealed class IdentityDataSeeder : IIdentityDataSeeder
 {
     private readonly RoleManager<ApplicationRole> _roleManager;
     private readonly UserManager<ApplicationUser> _userManager;
@@ -30,7 +37,7 @@ public sealed class IdentityDataSeeder
         _logger = logger;
     }
 
-    /// <exception cref="InvalidOperationException">A role or the bootstrap administrator could not be created.</exception>
+    /// <inheritdoc />
     public async Task SeedAsync()
     {
         await SeedRolesAsync();

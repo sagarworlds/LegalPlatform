@@ -8,7 +8,11 @@ using IdentityService.Domain;
 using IdentityService.Infrastructure;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Persistence;
 using ServiceDefaults.Security;
 using Xunit;
 
@@ -17,8 +21,8 @@ namespace ServiceEndpoints.Tests;
 /// <summary>
 /// Boots each real service host (its actual Program.cs) in-process. The handler tests build their dependencies by hand, so
 /// they cannot notice a service that forgot to register the audit publisher, or that maps endpoints before authentication.
-/// The Production environment is used so the Development-only database creation and seeding is skipped; database and broker
-/// connections are lazy, so nothing here needs Postgres or RabbitMQ.
+/// Startup migration is switched off (<c>Database__MigrateOnStartup=false</c>, set below) because the connection strings
+/// point at nothing; every other database and broker connection is lazy, so nothing here needs Postgres or RabbitMQ.
 /// </summary>
 /// <remarks>
 /// Tokens are minted from the <see cref="JwtSettings"/> the running host registered, not from test configuration: with minimal
@@ -227,6 +231,9 @@ public sealed class ServiceHostFixture : IAsyncLifetime
                 "Host=localhost;Port=1;Database=wiring_test;Username=x;Password=x;Timeout=1");
         }
 
+        // The services migrate their database when they start; there is no database here to migrate.
+        Environment.SetEnvironmentVariable("Database__MigrateOnStartup", "false");
+
         Environment.SetEnvironmentVariable("ConnectionStrings__rabbitmq", "amqp://guest:guest@localhost:1");
         Environment.SetEnvironmentVariable("ConnectionStrings__elasticsearch", "http://localhost:1");
     }
@@ -272,7 +279,10 @@ public sealed class ServiceHostFixture : IAsyncLifetime
     // ambiguity of eleven internal 'Program' classes.
     private static RunningService Create<TEntry>() where TEntry : class
     {
-        var factory = new WebApplicationFactory<TEntry>().WithWebHostBuilder(builder => builder.UseEnvironment("Production"));
+        var factory = new WebApplicationFactory<TEntry>().WithWebHostBuilder(builder => builder
+            .UseEnvironment("Production")
+            // Identity seeds its roles when it starts, and there is no database here to seed.
+            .ConfigureTestServices(services => services.Replace(ServiceDescriptor.Scoped<IIdentityDataSeeder, NoSeeding>())));
         var started = false;
         try
         {
@@ -288,6 +298,12 @@ public sealed class ServiceHostFixture : IAsyncLifetime
             }
         }
     }
+}
+
+/// <summary>Stands in for the Identity seeder in hosts that have no database.</summary>
+internal sealed class NoSeeding : IIdentityDataSeeder
+{
+    public Task SeedAsync() => Task.CompletedTask;
 }
 
 public sealed record RunningService(HttpClient Client, IServiceProvider Services, IAsyncDisposable Factory);

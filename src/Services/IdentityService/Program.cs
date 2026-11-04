@@ -1,3 +1,4 @@
+using Persistence;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -34,7 +35,7 @@ builder.Services.AddIdentity<ApplicationUser, ApplicationRole>(options =>
 builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
 builder.Services.AddScoped<ITokenService, TokenService>();
-builder.Services.AddScoped<IdentityDataSeeder>();
+builder.Services.AddScoped<IIdentityDataSeeder, IdentityDataSeeder>();
 
 builder.Services.AddEventBus<IdentityDbContext>("IdentityService", builder.Configuration);
 builder.Services.AddAuditPublisher("IdentityService");
@@ -53,13 +54,18 @@ if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
+}
 
-    using var scope = app.Services.CreateScope();
-    var dbContext = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
-    await dbContext.Database.EnsureCreatedAsync();
+// The schema comes from migrations in every environment. EnsureCreated, used before, created nothing outside Development
+// and never changed an existing database.
+await app.Services.MigrateDatabaseAsync<IdentityDbContext>();
 
-    // Seeds every role in ServiceDefaults.Security.Roles and the optional BootstrapAdmin account.
-    await scope.ServiceProvider.GetRequiredService<IdentityDataSeeder>().SeedAsync();
+// Reference data every environment needs: all roles in ServiceDefaults.Security.Roles, and the BootstrapAdmin account only
+// when that section is configured (it is in appsettings.Development.json; elsewhere supply BootstrapAdmin__Email and
+// BootstrapAdmin__Password for the first start). Idempotent.
+using (var seedScope = app.Services.CreateScope())
+{
+    await seedScope.ServiceProvider.GetRequiredService<IIdentityDataSeeder>().SeedAsync();
 }
 
 app.MapIdentityEndpoints();
