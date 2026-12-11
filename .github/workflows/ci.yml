@@ -1,0 +1,111 @@
+name: CI
+
+# Builds and tests everything that does not need containers: the .NET solution (including the migration, gateway and
+# wiring tests) and the Angular portal. The browser test that runs the whole stack is in e2e.yml.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [master]
+  schedule:
+    # Weekly, because a security advisory can be published against packages that have not changed.
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+# A newer push to the same branch makes the run for the older one pointless.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  backend:
+    name: Backend (build, tests, package audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the SDK pinned in global.json
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Show SDK
+        run: dotnet --info
+
+      - name: Restore
+        run: dotnet restore LegalPlatform.slnx
+
+      - name: Build
+        # Warnings are errors so a new one cannot slip in unnoticed. NuGet vulnerability warnings are produced by the
+        # restore above, which is not affected; they are checked by the audit step.
+        run: dotnet build LegalPlatform.slnx --configuration Release --no-restore -warnaserror
+
+      - name: Test
+        run: >
+          dotnet test LegalPlatform.slnx --configuration Release --no-build
+          --logger "trx;LogFileName=results.trx"
+          --results-directory "$GITHUB_WORKSPACE/TestResults"
+
+      - name: Audit packages
+        run: |
+          report=$(dotnet list LegalPlatform.slnx package --vulnerable --include-transitive 2>&1)
+          echo "$report"
+          if grep -q 'NU1900' <<<"$report"; then
+            echo '::error::The vulnerability data could not be fetched, so this audit proves nothing.'
+            exit 1
+          fi
+          if grep -q 'has the following vulnerable packages' <<<"$report"; then
+            echo '::error::Vulnerable packages found (listed above). Upgrade or pin a patched version.'
+            exit 1
+          fi
+          echo '== Deprecated packages (informational)'
+          dotnet list LegalPlatform.slnx package --deprecated 2>&1 || true
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-results
+          path: TestResults
+          if-no-files-found: ignore
+
+  portal:
+    name: Portal (unit tests, production build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: src/WebPortal
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/WebPortal/package-lock.json
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Unit tests
+        # Chrome is preinstalled on GitHub's Ubuntu runners; karma.conf.js starts it headless without the sandbox.
+        run: npm run test:ci
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+
+      - name: Production build
+        # The build fails when a bundle exceeds the budgets in angular.json.
+        run: npm run build
