@@ -8,6 +8,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <SkipValidateAspireWorkloadDeprecation>true</SkipValidateAspireWorkloadDeprecation>
+    <!-- Aspire 13.6 reports ASPIRE010 when the AppHost does not use the Aspire CLI bundle. The features that need it are not
+         used here, and turning it on would make `dotnet run --project src/AppHost` depend on the Aspire CLI being installed. -->
+    <NoWarn>$(NoWarn);ASPIRE010</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Aspire.Hosting.AppHost" Version="13.6.5" />
