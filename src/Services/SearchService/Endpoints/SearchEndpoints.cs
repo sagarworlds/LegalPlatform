@@ -1,86 +1,67 @@
 using System;
-using System.Linq;
-using System.Security.Claims;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Elastic.Clients.Elasticsearch;
-using Elastic.Clients.Elasticsearch.QueryDsl;
-using SearchService.Domain;
+using Microsoft.Extensions.Logging;
+using SearchService.Indexing;
+using ServiceDefaults.Paging;
+using ServiceDefaults.Security;
 
 namespace SearchService.Endpoints;
 
 public static class SearchEndpoints
 {
-    private const string IndexName = "legal-index";
+    public const int DefaultPageSize = 20;
+    public const int MaxPageSize = 100;
 
     public static IEndpointRouteBuilder MapSearchEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet("/api/v1/search", SearchAsync).RequireAuthorization();
+        // TenantMember rejects tokens without an organization claim (403) before any handler runs.
+        endpoints.MapGet("/api/v1/search", SearchAsync).RequireAuthorization(Policies.TenantMember);
         return endpoints;
     }
 
-    private static async Task<IResult> SearchAsync(
-        string q,
+    /// <param name="q">Text to look for (required).</param>
+    /// <param name="type">Optional exact item type: Case, Document or Workflow.</param>
+    /// <param name="from">Hits to skip, for paging. Defaults to 0.</param>
+    /// <param name="size">Hits to return, between 1 and <see cref="MaxPageSize"/>. Defaults to <see cref="DefaultPageSize"/>.</param>
+    internal static async Task<IResult> SearchAsync(
+        string? q,
         string? type,
-        HttpContext httpContext,
-        ElasticsearchClient esClient)
+        int? from,
+        int? size,
+        UserContext user,
+        ISearchIndex index,
+        ILoggerFactory loggerFactory)
     {
-        var (_, tenantId) = GetUserContext(httpContext);
+        if (string.IsNullOrWhiteSpace(q))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["q"] = ["A search text is required."] });
+        }
+
+        // Results are always limited to the caller's tenant by the query itself; paging is only bounded here
+        // so one request cannot ask the cluster for an unbounded result set.
+        var page = PageRequest.Of(from, size, DefaultPageSize, MaxPageSize);
+        var query = new SearchQuery(
+            user.TenantId,
+            q.Trim(),
+            string.IsNullOrWhiteSpace(type) ? null : type,
+            page.From,
+            page.Size);
 
         try
         {
-            var response = await esClient.SearchAsync<SearchItem>(s => s
-                .Index(IndexName)
-                .Query(query => query
-                    .Bool(b => b
-                        .Must(
-                            m => m.MultiMatch(mm => mm
-                                .Fields(new[] { "title", "description" })
-                                .Query(q)
-                                .Fuzziness(new Fuzziness("AUTO"))
-                            )
-                        )
-                        .Filter(f => {
-                            if (string.IsNullOrEmpty(type))
-                            {
-                                f.Term(t => t.Field(item => item.TenantId).Value(tenantId.ToString()));
-                            }
-                            else
-                            {
-                                f.Bool(b => b.Must(
-                                    m1 => m1.Term(t => t.Field(item => item.TenantId).Value(tenantId.ToString())),
-                                    m2 => m2.Term(t => t.Field(item => item.Type).Value(type))
-                                ));
-                            }
-                        })
-                    )
-                )
-            );
-
-            if (!response.IsValidResponse)
-            {
-                return Results.Problem($"Elasticsearch search failed: {response.ElasticsearchServerError?.Error.Reason}");
-            }
-
-            var results = response.Documents.ToList();
-            return Results.Ok(results);
+            return Results.Ok(await index.SearchAsync(query));
         }
-        catch (Exception ex)
+        catch (SearchIndexException ex)
         {
-            return Results.Problem($"Search failed due to internal exception: {ex.Message}");
+            // The cause (cluster address, error text) is logged, not returned to the caller.
+            loggerFactory.CreateLogger(typeof(SearchEndpoints).FullName!).LogError(ex, "Search failed for tenant {TenantId}.", user.TenantId);
+            return Results.Problem(
+                statusCode: StatusCodes.Status503ServiceUnavailable,
+                title: "Search is temporarily unavailable",
+                detail: "Please try again shortly.");
         }
-    }
-
-    private static (Guid UserId, Guid TenantId) GetUserContext(HttpContext httpContext)
-    {
-        var userIdStr = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier);
-        var tenantIdStr = httpContext.User.FindFirstValue("organizationId") ?? httpContext.User.FindFirstValue("tenant_id");
-
-        var userId = Guid.TryParse(userIdStr, out var u) ? u : Guid.Empty;
-        var tenantId = Guid.TryParse(tenantIdStr, out var t) ? t : Guid.Empty;
-
-        return (userId, tenantId);
     }
 }

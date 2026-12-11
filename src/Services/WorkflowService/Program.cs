@@ -1,9 +1,9 @@
+using Persistence;
 using EventBus;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
-using System.Text;
+using ServiceDefaults.Security;
 using WorkflowService.Endpoints;
 using WorkflowService.Infrastructure;
 
@@ -13,31 +13,10 @@ builder.AddServiceDefaults();
 
 builder.AddNpgsqlDbContext<WorkflowDbContext>("workflow-db");
 
-var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = jwtSettings["Secret"] ?? "super_secret_key_which_is_at_least_32_characters_long_for_security";
+// Validates tokens issued by IdentityService with the shared, fail-fast JwtSettings (no built-in fallback key).
+builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
-builder.Services.AddAuthentication(options =>
-{
-    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-})
-.AddJwtBearer(options =>
-{
-    options.TokenValidationParameters = new TokenValidationParameters
-    {
-        ValidateIssuer = true,
-        ValidateAudience = true,
-        ValidateLifetime = true,
-        ValidateIssuerSigningKey = true,
-        ValidIssuer = jwtSettings["Issuer"] ?? "LegalPlatform.Identity",
-        ValidAudience = jwtSettings["Audience"] ?? "LegalPlatform.Clients",
-        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey))
-    };
-});
-
-builder.Services.AddAuthorization();
-
-builder.Services.AddEventBus(builder.Configuration);
+builder.Services.AddEventBus<WorkflowDbContext>("WorkflowService", builder.Configuration);
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
@@ -76,11 +55,11 @@ if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
-
-    using var scope = app.Services.CreateScope();
-    var dbContext = scope.ServiceProvider.GetRequiredService<WorkflowDbContext>();
-    await dbContext.Database.EnsureCreatedAsync();
 }
+
+// The schema comes from migrations in every environment. EnsureCreated, used before, created nothing outside Development
+// and never changed an existing database.
+await app.Services.MigrateDatabaseAsync<WorkflowDbContext>();
 
 app.MapWorkflowEndpoints();
 

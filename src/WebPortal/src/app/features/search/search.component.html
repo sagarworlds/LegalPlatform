@@ -1,0 +1,38 @@
+<div class="space-y-6">
+  <h1 class="page-title">Search</h1>
+
+  <form (ngSubmit)="run()" class="flex flex-col sm:flex-row gap-3" role="search">
+    <label for="search-text" class="sr-only">Search text</label>
+    <input id="search-text" name="text" type="search" placeholder="Search cases, documents and workflows..." class="input flex-1 !p-3 !rounded-xl" [(ngModel)]="text" />
+    <label for="search-type" class="sr-only">Type</label>
+    <select id="search-type" name="type" class="input sm:w-44 !rounded-xl" [(ngModel)]="type">
+      @for (t of types; track t.value) {
+        <option [value]="t.value">{{ t.label }}</option>
+      }
+    </select>
+    <button type="submit" class="btn-primary !px-6 !py-3 !rounded-xl" [disabled]="loading()">Search</button>
+  </form>
+
+  <app-error-banner [message]="error()" (dismissed)="error.set('')" />
+
+  <div class="space-y-4">
+    @for (item of results(); track item.id) {
+      <article class="p-5 bg-slate-900/50 border border-slate-800/80 rounded-xl" data-testid="result">
+        <div class="flex justify-between items-start gap-3">
+          <span class="text-xs px-2.5 py-1 bg-sky-500/10 border border-sky-500/20 text-sky-400 rounded-full font-semibold">{{ item.type }}</span>
+          <span class="muted">{{ item.lastModified | date: 'medium' }}</span>
+        </div>
+        <h2 class="font-bold text-slate-200 mt-2">{{ item.title }}</h2>
+        <p class="text-slate-400 text-xs mt-2">{{ item.description }}</p>
+      </article>
+    }
+
+    @if (searched() && results().length === 0 && !loading()) {
+      <p class="text-center py-12 text-slate-500 text-sm" data-testid="no-results">No matches found.</p>
+    }
+
+    @if (hasMore()) {
+      <button type="button" class="btn-secondary" [disabled]="loading()" (click)="loadMore()">Load more</button>
+    }
+  </div>
+</div>

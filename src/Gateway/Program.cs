@@ -1,5 +1,4 @@
-using Microsoft.AspNetCore.RateLimiting;
-using System.Threading.RateLimiting;
+using Gateway.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -16,21 +15,15 @@ builder.Services.AddCors(options =>
     });
 });
 
-builder.Services.AddRateLimiter(options =>
-{
-    options.AddFixedWindowLimiter("FixedWindowPolicy", opt =>
-    {
-        opt.PermitLimit = 100;
-        opt.Window = TimeSpan.FromMinutes(1);
-        opt.QueueLimit = 10;
-        opt.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-    });
+builder.Services.AddGatewayRateLimiting();
 
-    options.RejectionStatusCode = 429;
-});
-
+// The clusters in appsettings.json name services by their Aspire resource name ("http://identityservice"). YARP does not
+// use the HttpClient service discovery from AddServiceDefaults, so its destinations are resolved explicitly: Aspire passes
+// each service's real address (a dynamic port) in services__{name}__http__0, and without this resolver every route
+// answers 502 because "identityservice" is not a DNS name.
 builder.Services.AddReverseProxy()
-    .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
+    .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"))
+    .AddServiceDiscoveryDestinationResolver();
 
 var app = builder.Build();
 

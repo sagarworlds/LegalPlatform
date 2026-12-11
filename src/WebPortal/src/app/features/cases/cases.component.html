@@ -1,0 +1,86 @@
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+  <div class="lg:col-span-2 space-y-6">
+    <div class="flex justify-between items-center">
+      <h1 class="page-title">Cases</h1>
+      <span class="text-xs text-slate-400">Count: {{ cases().length }}</span>
+    </div>
+
+    <app-error-banner [message]="error()" (dismissed)="error.set('')" />
+
+    @if (loading()) {
+      <p class="muted">Loading...</p>
+    } @else if (cases().length === 0) {
+      <p class="muted" data-testid="empty">No cases yet. Create the first one.</p>
+    }
+
+    <div class="grid gap-4">
+      @for (c of cases(); track c.id) {
+        <button type="button" (click)="select(c)" [class.border-sky-500]="selected()?.id === c.id" class="list-item" data-testid="case-row">
+          <div class="flex justify-between items-start gap-3">
+            <div>
+              <h2 class="font-bold text-slate-200">{{ c.title }}</h2>
+              <span class="text-xs text-slate-400 block mt-1">Number: {{ c.caseNumber }}</span>
+            </div>
+            <span class="badge">{{ c.status }}</span>
+          </div>
+          <p class="text-slate-400 text-xs mt-3 line-clamp-2">{{ c.description }}</p>
+        </button>
+      }
+    </div>
+  </div>
+
+  <div class="space-y-6">
+    <section class="card" aria-labelledby="new-case">
+      <h2 id="new-case" class="text-sm font-bold text-slate-200 mb-4">New case</h2>
+      <form (ngSubmit)="create()" class="space-y-3">
+        <div>
+          <label for="case-title" class="label">Title</label>
+          <input id="case-title" name="title" type="text" class="input" [(ngModel)]="title" />
+        </div>
+        <div>
+          <label for="case-number" class="label">Case number</label>
+          <input id="case-number" name="caseNumber" type="text" class="input" [(ngModel)]="caseNumber" />
+        </div>
+        <div>
+          <label for="case-description" class="label">Description</label>
+          <textarea id="case-description" name="description" class="input h-20" [(ngModel)]="description"></textarea>
+        </div>
+        <div>
+          <label for="case-deadline" class="label">Deadline (optional)</label>
+          <input id="case-deadline" name="deadline" type="date" class="input" [(ngModel)]="deadline" />
+        </div>
+        <div>
+          <label for="case-client" class="label">Client id</label>
+          <input id="case-client" name="clientId" type="text" class="input font-mono" placeholder="GUID" [(ngModel)]="clientId" />
+        </div>
+        <div>
+          <label for="case-lawyer" class="label">Assigned lawyer id</label>
+          <input id="case-lawyer" name="assignedLawyerId" type="text" class="input font-mono" [(ngModel)]="assignedLawyerId" />
+        </div>
+        <button type="submit" class="btn-primary w-full" [disabled]="saving()">Create case</button>
+      </form>
+    </section>
+
+    @if (selected(); as current) {
+      <section class="card" aria-labelledby="timeline">
+        <h2 id="timeline" class="text-sm font-bold text-slate-200 mb-1">{{ current.title }}</h2>
+        <p class="muted mb-4">{{ current.caseNumber }} · lawyer {{ current.assignedLawyerId | shortId }} · client {{ current.clientId | shortId }}</p>
+
+        <ol class="space-y-4 max-h-60 overflow-y-auto pr-2 mb-4" data-testid="timeline">
+          @for (entry of current.timelineEntries; track entry.id) {
+            <li class="border-l-2 border-sky-500 pl-4 py-1">
+              <p class="text-xs text-slate-300 font-medium">{{ entry.eventDescription }}</p>
+              <span class="text-[10px] text-slate-500 block mt-1">By {{ entry.createdBy | shortId }} · {{ entry.createdAt | date: 'short' }}</span>
+            </li>
+          }
+        </ol>
+
+        <form (ngSubmit)="addNote()" class="flex gap-2">
+          <label for="case-note" class="sr-only">Add a note</label>
+          <input id="case-note" name="note" type="text" class="input flex-1" placeholder="Add chronological event..." [(ngModel)]="note" />
+          <button type="submit" class="btn-secondary" [disabled]="saving() || !note.trim()">Add</button>
+        </form>
+      </section>
+    }
+  </div>
+</div>

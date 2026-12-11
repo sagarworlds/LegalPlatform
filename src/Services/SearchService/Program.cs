@@ -1,56 +1,43 @@
 using System;
-using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Elastic.Clients.Elasticsearch;
 using Elastic.Transport;
 using MassTransit;
 using SearchService.Consumers;
 using SearchService.Endpoints;
+using SearchService.Indexing;
 using EventBus;
+using ServiceDefaults.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
 
-var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = jwtSettings["Secret"] ?? "super_secret_key_which_is_at_least_32_characters_long_for_security";
+// Validates tokens issued by IdentityService with the shared, fail-fast JwtSettings (no built-in fallback key).
+builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
-builder.Services.AddAuthentication(options =>
+// Endpoint and credentials come from configuration and are validated now (see ElasticsearchSettings).
+var elasticsearch = ElasticsearchSettings.FromConfiguration(builder.Configuration);
+var settings = new ElasticsearchClientSettings(elasticsearch.Endpoint);
+if (elasticsearch.HasCredentials)
 {
-    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-})
-.AddJwtBearer(options =>
-{
-    options.TokenValidationParameters = new TokenValidationParameters
-    {
-        ValidateIssuer = true,
-        ValidateAudience = true,
-        ValidateLifetime = true,
-        ValidateIssuerSigningKey = true,
-        ValidIssuer = jwtSettings["Issuer"] ?? "LegalPlatform.Identity",
-        ValidAudience = jwtSettings["Audience"] ?? "LegalPlatform.Clients",
-        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey))
-    };
-});
+    settings.Authentication(new BasicAuthentication(elasticsearch.Username!, elasticsearch.Password!));
+}
 
-builder.Services.AddAuthorization();
-
-var elasticUri = builder.Configuration.GetConnectionString("elasticsearch") ?? "http://localhost:9200";
-var settings = new ElasticsearchClientSettings(new Uri(elasticUri))
-    .Authentication(new BasicAuthentication("elastic", "devpassword123"));
 builder.Services.AddSingleton(new ElasticsearchClient(settings));
+builder.Services.AddSingleton<ISearchIndex, ElasticSearchIndex>();
 
-builder.Services.AddEventBus(builder.Configuration, x =>
+builder.Services.AddEventBus("SearchService", builder.Configuration, x =>
 {
     x.AddConsumer<WorkflowStepAssignedConsumer>();
     x.AddConsumer<WorkflowCompletedConsumer>();
+    x.AddConsumer<CaseCreatedConsumer>();
+    x.AddConsumer<DocumentVersionUploadedConsumer>();
 });
 
 builder.Services.AddEndpointsApiExplorer();

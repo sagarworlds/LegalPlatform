@@ -5,8 +5,10 @@
     <Project Path="src/ServiceDefaults/ServiceDefaults.csproj" />
   </Folder>
   <Folder Name="/src/BuildingBlocks/">
+    <Project Path="src/BuildingBlocks/Auditing/Auditing.csproj" />
     <Project Path="src/BuildingBlocks/Contracts/Contracts.csproj" />
     <Project Path="src/BuildingBlocks/EventBus/EventBus.csproj" />
+    <Project Path="src/BuildingBlocks/Persistence/Persistence.csproj" />
     <Project Path="src/BuildingBlocks/SharedKernel/SharedKernel.csproj" />
   </Folder>
   <Folder Name="/src/Services/">
@@ -24,5 +26,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/Identity.Tests/Identity.Tests.csproj" />
     <Project Path="tests/IntegrationTests/IntegrationTests.csproj" />
+    <Project Path="tests/ServiceEndpoints.Tests/ServiceEndpoints.Tests.csproj" />
   </Folder>
 </Solution>

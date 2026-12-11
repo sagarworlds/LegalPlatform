@@ -1,12 +1,11 @@
+using Persistence;
 using System;
-using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using MassTransit;
 using NotificationService.Consumers;
@@ -14,6 +13,7 @@ using NotificationService.Endpoints;
 using NotificationService.Infrastructure;
 using NotificationService.Providers;
 using EventBus;
+using ServiceDefaults.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -21,35 +21,14 @@ builder.AddServiceDefaults();
 
 builder.AddNpgsqlDbContext<NotificationDbContext>("notification-db");
 
-var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = jwtSettings["Secret"] ?? "super_secret_key_which_is_at_least_32_characters_long_for_security";
-
-builder.Services.AddAuthentication(options =>
-{
-    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-})
-.AddJwtBearer(options =>
-{
-    options.TokenValidationParameters = new TokenValidationParameters
-    {
-        ValidateIssuer = true,
-        ValidateAudience = true,
-        ValidateLifetime = true,
-        ValidateIssuerSigningKey = true,
-        ValidIssuer = jwtSettings["Issuer"] ?? "LegalPlatform.Identity",
-        ValidAudience = jwtSettings["Audience"] ?? "LegalPlatform.Clients",
-        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey))
-    };
-});
-
-builder.Services.AddAuthorization();
+// Validates tokens issued by IdentityService with the shared, fail-fast JwtSettings (no built-in fallback key).
+builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
 builder.Services.AddScoped<INotificationProvider, EmailNotificationProvider>();
 builder.Services.AddScoped<INotificationProvider, SlackNotificationProvider>();
 builder.Services.AddScoped<INotificationDispatcher, NotificationDispatcher>();
 
-builder.Services.AddEventBus(builder.Configuration, x =>
+builder.Services.AddEventBus<NotificationDbContext>("NotificationService", builder.Configuration, x =>
 {
     x.AddConsumer<UserRegisteredConsumer>();
     x.AddConsumer<WorkflowStepAssignedConsumer>();
@@ -93,11 +72,11 @@ if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
-
-    using var scope = app.Services.CreateScope();
-    var dbContext = scope.ServiceProvider.GetRequiredService<NotificationDbContext>();
-    await dbContext.Database.EnsureCreatedAsync();
 }
+
+// The schema comes from migrations in every environment. EnsureCreated, used before, created nothing outside Development
+// and never changed an existing database.
+await app.Services.MigrateDatabaseAsync<NotificationDbContext>();
 
 app.MapNotificationEndpoints();
 
