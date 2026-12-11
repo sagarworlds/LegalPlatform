@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <Sdk Name="Aspire.AppHost.Sdk" Version="13.4.6" />
+  <Sdk Name="Aspire.AppHost.Sdk" Version="13.6.5" />
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -10,16 +10,10 @@
     <SkipValidateAspireWorkloadDeprecation>true</SkipValidateAspireWorkloadDeprecation>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Aspire.Hosting.AppHost" Version="13.4.6" />
-    <PackageReference Include="Aspire.Hosting.PostgreSQL" Version="13.4.6" />
-    <PackageReference Include="Aspire.Hosting.Redis" Version="13.4.6" />
-    <PackageReference Include="Aspire.Hosting.RabbitMQ" Version="13.4.6" />
-
-    <!-- Aspire.Hosting.AppHost -> StreamJsonRpc 2.25.29 brings in MessagePack 2.5.302, which NuGet audit flags
-         (GHSA-qhrr-8q5h-9q3h, moderate). 2.5.307 is the patched release of the same major version, and is what newer
-         StreamJsonRpc releases depend on. Remove this line once Aspire is upgraded to a StreamJsonRpc that
-         already requires it. -->
-    <PackageReference Include="MessagePack" Version="2.5.307" />
+    <PackageReference Include="Aspire.Hosting.AppHost" Version="13.6.5" />
+    <PackageReference Include="Aspire.Hosting.PostgreSQL" Version="13.6.5" />
+    <PackageReference Include="Aspire.Hosting.Redis" Version="13.6.5" />
+    <PackageReference Include="Aspire.Hosting.RabbitMQ" Version="13.6.5" />
   </ItemGroup>
 
   <ItemGroup>
