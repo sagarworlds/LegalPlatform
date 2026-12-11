@@ -32,6 +32,14 @@ public class JwtSettingsTests
     }
 
     [Fact]
+    public void The_secret_is_not_printed_when_the_settings_are_logged()
+    {
+        var text = JwtSettings.FromConfiguration(Valid()).ToString();
+
+        text.Should().NotContain(Secret).And.Contain("Issuer = LegalPlatform.Identity");
+    }
+
+    [Fact]
     public void Reads_secret_issuer_and_audience()
     {
         var settings = JwtSettings.FromConfiguration(Valid());

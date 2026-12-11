@@ -67,6 +67,9 @@ public static class Extensions
 
         ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
 
+        // Read now, not when the bus starts, so a service without a broker address fails at startup with a clear message.
+        var rabbitUri = EventBusDefaults.RabbitMqUri(configuration);
+
         services.AddMassTransit(x =>
         {
             // Queue names are prefixed with the service. Without a prefix a consumer class name alone decides the queue, so two
@@ -87,20 +90,7 @@ public static class Extensions
 
             x.UsingRabbitMq((context, cfg) =>
             {
-                var rabbitUri = configuration.GetConnectionString("rabbitmq");
-                if (!string.IsNullOrEmpty(rabbitUri))
-                {
-                    cfg.Host(new Uri(rabbitUri));
-                }
-                else
-                {
-                    cfg.Host("localhost", "/", h =>
-                    {
-                        h.Username("guest");
-                        h.Password("guest");
-                    });
-                }
-
+                cfg.Host(rabbitUri);
                 cfg.ConfigureEndpoints(context);
             });
         });
@@ -113,6 +103,33 @@ public static class Extensions
 public static class EventBusDefaults
 {
     public const int RetryLimit = 5;
+
+    /// <summary>Configuration key of the message broker's address (Aspire sets it for every service that references RabbitMQ).</summary>
+    public const string RabbitMqConnectionName = "rabbitmq";
+
+    /// <summary>
+    /// The broker address from <c>ConnectionStrings:rabbitmq</c>. There is deliberately no fallback to localhost with the
+    /// broker's default guest/guest login: a deployment that forgot the setting would start, publish nothing, and pile every
+    /// event up in its outbox without a single error. The message never repeats the value, because a broker URL carries the password.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The setting is missing or is not an absolute URL.</exception>
+    public static Uri RabbitMqUri(IConfiguration configuration)
+    {
+        var value = configuration.GetConnectionString(RabbitMqConnectionName);
+
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new InvalidOperationException(
+                $"Missing required configuration value 'ConnectionStrings:{RabbitMqConnectionName}' (the address of the message broker, for example amqp://user:password@host:5672).");
+        }
+
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri))
+        {
+            throw new InvalidOperationException($"ConnectionStrings:{RabbitMqConnectionName} must be an absolute URL such as amqp://user:password@host:5672.");
+        }
+
+        return uri;
+    }
 
     /// <summary>"NotificationService" becomes "notification-service", the prefix of every queue that service consumes from.</summary>
     public static string QueuePrefix(string serviceName) =>

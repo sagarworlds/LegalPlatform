@@ -40,6 +40,14 @@ public sealed record JwtSettings(string Secret, string Issuer, string Audience, 
 
     public SymmetricSecurityKey SigningKey => new(Encoding.UTF8.GetBytes(Secret));
 
+    // The synthesized ToString would print the signing key, and settings objects end up in logs and exception messages.
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("Secret = ***, Issuer = ").Append(Issuer).Append(", Audience = ").Append(Audience)
+            .Append(", ExpiryInMinutes = ").Append(ExpiryInMinutes.ToString(CultureInfo.InvariantCulture));
+        return true;
+    }
+
     /// <summary>
     /// Validation rules for tokens issued by IdentityService. <paramref name="validateLifetime"/> is only turned off to read
     /// the claims of an expired access token during a token refresh; the signature, issuer and audience are always checked.

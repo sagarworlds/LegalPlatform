@@ -231,6 +231,13 @@ public sealed class ServiceHostFixture : IAsyncLifetime
                 "Host=localhost;Port=1;Database=wiring_test;Username=x;Password=x;Timeout=1");
         }
 
+        // Settings that have no default outside Development (the signing key, object storage). Any values work: tokens are
+        // minted from the host's own registered JwtSettings, and storage is only contacted when a document is read or written.
+        Environment.SetEnvironmentVariable("JwtSettings__Secret", "wiring-tests-signing-key-that-is-at-least-32-characters-long");
+        Environment.SetEnvironmentVariable("ConnectionStrings__minio", "http://localhost:1");
+        Environment.SetEnvironmentVariable("Storage__AccessKey", "wiring-test-access-key");
+        Environment.SetEnvironmentVariable("Storage__SecretKey", "wiring-test-secret-key");
+
         // The services migrate their database when they start; there is no database here to migrate.
         Environment.SetEnvironmentVariable("Database__MigrateOnStartup", "false");
 

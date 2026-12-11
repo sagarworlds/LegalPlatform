@@ -67,9 +67,9 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 - **Administration** (`SystemAdmin` only): `PUT /api/v1/identity/users/{id}/roles` replaces a user's roles; `PUT /api/v1/identity/users/{id}/organization` assigns an organization. Tokens already issued keep their old roles until they expire.
 - **Workflows**: Templates are private to a tenant and only `OrganizationAdmin`/`SystemAdmin` can create them. A step can only be approved or rejected by a user holding the role the step is assigned to.
 - **Organizations & users**: `POST /api/v1/organizations` is `SystemAdmin` only; members read their own organization. A user can read and update their own profile; administrators can manage profiles in their organization.
-- **JWT configuration**: `JwtSettings:Secret`, `Issuer` and `Audience` are required by every service and there are no built-in defaults; a missing value or a secret under 32 characters stops the service at startup. `ExpiryInMinutes` is optional (default 60). The committed `appsettings.json` value is a local-development key only; override it (for example with the `JwtSettings__Secret` environment variable) in any shared environment.
+- **JWT configuration**: every service needs `JwtSettings:Secret`, `Issuer` and `Audience`; a missing value or a secret under 32 characters stops the service at startup. `Issuer` and `Audience` are not secret and have working values in each `appsettings.json`; `ExpiryInMinutes` is optional (default 60). **The signing secret is deliberately not in `appsettings.json`.** This repository is public, and a key committed in the file that every environment loads is a key a deployment that forgot to override it would run with, letting anyone mint tokens. Only `appsettings.Development.json` carries a key, which is public and must never be used anywhere else; every other environment must supply `JwtSettings__Secret` (at least 32 random characters, the same value in every service). `CommittedConfigurationTests` fails if a credential is committed in a base settings file.
 - **Audit events**: services record their audit trail through `IAuditPublisher` (`src/BuildingBlocks/Auditing`), which adds the service name and request details (IP, user agent, correlation id) to every event.
-- **Development admin**: In the `Development` environment IdentityService seeds `admin@legal.com` / `devpassword123` as a `SystemAdmin` (see `src/Services/IdentityService/appsettings.Development.json`). Change or remove it for any shared environment.
+- **Development admin**: In the `Development` environment IdentityService seeds `admin@legal.com` / `devpassword123` as a `SystemAdmin` (see `src/Services/IdentityService/appsettings.Development.json`). Change or remove it for any shared environment. The same goes for every other value in the Development settings files and in the AppHost containers (the signing key, the MinIO and Elasticsearch passwords): they are public by design and for local use only.
 
 ### 7. Reliable Messaging
 - **Transactional outbox**: Services that write to a database publish events through MassTransit's EF Core outbox. An event is stored in the service's own database by the same `SaveChanges` as the data it describes, then delivered to RabbitMQ in the background. A change and its events therefore commit or fail together, and a RabbitMQ outage no longer fails requests: the data is saved, the events wait in the outbox, and they are delivered when the broker is back.
@@ -99,6 +99,24 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
   The connection string key is the database's Aspire name (`audit-db`, `case-db`, `document-db`, `identity-db`, `notification-db`, `organization-db`, `reporting-db`, `user-db`, `workflow-db`). For Identity pass `--context IdentityService.Infrastructure.IdentityDbContext`, because ASP.NET Identity has a type with the same short name. `MigrationsTests` fails if a model changes without a migration.
 - **Databases made by older builds**: A database created by the old `EnsureCreated` code has tables but no migration history, so the service stops at startup with a message saying so. Drop that database once and start again. (The default Aspire containers are ephemeral, so a normal restart already gives you fresh databases.)
 - **First administrator in production**: Identity always seeds the roles, but it only creates an administrator when `BootstrapAdmin` is configured, which `appsettings.Development.json` does. For the first start of a real deployment supply `BootstrapAdmin__Email` and `BootstrapAdmin__Password` (and optionally `BootstrapAdmin__OrganizationId`), then remove them.
+
+### 10. Configuration reference
+Each service checks its settings when it starts and stops with a message naming the missing key, rather than running on a default. Environment variables use `__` for `:` (`JwtSettings__Secret` is `JwtSettings:Secret`). Under Aspire the connection strings and service addresses are set for you; the rest is yours to supply outside Development, where `appsettings.Development.json` provides local values.
+
+| Setting | Used by | Outside Development |
+| --- | --- | --- |
+| `JwtSettings__Secret` | every service | **required**: at least 32 random characters, identical in every service |
+| `JwtSettings__Issuer`, `JwtSettings__Audience`, `JwtSettings__ExpiryInMinutes` | every service | optional: defaults in `appsettings.json` / 60 minutes |
+| `ConnectionStrings__<name>-db` (for example `case-db`) | the services with a database | **required**: Aspire sets it |
+| `ConnectionStrings__rabbitmq` | every service that publishes or consumes events | **required**: Aspire sets it; there is no localhost fallback |
+| `ConnectionStrings__minio`, `Storage__AccessKey`, `Storage__SecretKey` | DocumentService | **required**: an S3-compatible store |
+| `ConnectionStrings__elasticsearch` | SearchService | **required** |
+| `Elasticsearch__Username`, `Elasticsearch__Password` | SearchService | only when the cluster has security on; set both or neither |
+| `BootstrapAdmin__Email`, `BootstrapAdmin__Password`, `BootstrapAdmin__OrganizationId` | IdentityService | first start only |
+| `ConnectionStrings__mailpit__host`, `ConnectionStrings__mailpit__port` | NotificationService | optional: `localhost:1025`, SMTP without authentication |
+| `Database__MigrateOnStartup` | the services with a database | optional: `true` |
+| `RateLimiting__PermitLimit`, `RateLimiting__WindowSeconds`, `RateLimiting__QueueLimit` | Gateway | optional: 100 per 60 seconds, 10 queued |
+| `services__<resource>__http__0` | Gateway | **required**: Aspire sets it |
 
 ---
 

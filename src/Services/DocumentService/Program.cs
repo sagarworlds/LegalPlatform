@@ -24,13 +24,15 @@ builder.AddNpgsqlDbContext<DocumentDbContext>("document-db");
 // Validates tokens issued by IdentityService with the shared, fail-fast JwtSettings (no built-in fallback key).
 builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
-var minioEndpoint = builder.Configuration.GetConnectionString("minio") ?? "http://localhost:9000";
+// Endpoint and credentials come from configuration and are validated now, so a deployment that forgot them fails to start
+// instead of running with the development container's credentials (see StorageSettings).
+var storage = StorageSettings.FromConfiguration(builder.Configuration);
 var s3Config = new AmazonS3Config
 {
-    ServiceURL = minioEndpoint,
+    ServiceURL = storage.ServiceUrl,
     ForcePathStyle = true
 };
-builder.Services.AddSingleton<IAmazonS3>(new AmazonS3Client("minioadmin", "minioadmin", s3Config));
+builder.Services.AddSingleton<IAmazonS3>(new AmazonS3Client(storage.AccessKey, storage.SecretKey, s3Config));
 builder.Services.AddSingleton<IDocumentStorage, S3DocumentStorage>();
 
 builder.Services.AddEventBus<DocumentDbContext>("DocumentService", builder.Configuration);

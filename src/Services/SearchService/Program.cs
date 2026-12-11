@@ -21,9 +21,14 @@ builder.AddServiceDefaults();
 // Validates tokens issued by IdentityService with the shared, fail-fast JwtSettings (no built-in fallback key).
 builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
-var elasticUri = builder.Configuration.GetConnectionString("elasticsearch") ?? "http://localhost:9200";
-var settings = new ElasticsearchClientSettings(new Uri(elasticUri))
-    .Authentication(new BasicAuthentication("elastic", "devpassword123"));
+// Endpoint and credentials come from configuration and are validated now (see ElasticsearchSettings).
+var elasticsearch = ElasticsearchSettings.FromConfiguration(builder.Configuration);
+var settings = new ElasticsearchClientSettings(elasticsearch.Endpoint);
+if (elasticsearch.HasCredentials)
+{
+    settings.Authentication(new BasicAuthentication(elasticsearch.Username!, elasticsearch.Password!));
+}
+
 builder.Services.AddSingleton(new ElasticsearchClient(settings));
 builder.Services.AddSingleton<ISearchIndex, ElasticSearchIndex>();
 
