@@ -47,9 +47,12 @@ jobs:
         run: dotnet restore LegalPlatform.slnx
 
       - name: Build
-        # Warnings are errors so a new one cannot slip in unnoticed. NuGet vulnerability warnings are produced by the
-        # restore above, which is not affected; they are checked by the audit step.
-        run: dotnet build LegalPlatform.slnx --configuration Release --no-restore -warnaserror
+        # Warnings are errors so a new one cannot slip in unnoticed. NuGet's vulnerability warnings (NU1901-NU1904) are
+        # exempt here, because the build reports them again after restore; the audit step below fails on them instead,
+        # so a new advisory shows up as its own readable failure and does not hide the test results.
+        run: >
+          dotnet build LegalPlatform.slnx --configuration Release --no-restore
+          -warnaserror -warnnotaserror:NU1901,NU1902,NU1903,NU1904
 
       - name: Test
         run: >
