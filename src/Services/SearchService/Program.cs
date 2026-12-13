@@ -12,6 +12,7 @@ using Elastic.Transport;
 using MassTransit;
 using SearchService.Consumers;
 using SearchService.Endpoints;
+using SearchService.Infrastructure;
 using EventBus;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -19,7 +20,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.AddServiceDefaults();
 
 var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = jwtSettings["Secret"] ?? "super_secret_key_which_is_at_least_32_characters_long_for_security";
+var secretKey = builder.Configuration.GetRequiredJwtSecret();
 
 builder.Services.AddAuthentication(options =>
 {
@@ -42,12 +43,19 @@ builder.Services.AddAuthentication(options =>
 
 builder.Services.AddAuthorization();
 
-var elasticUri = builder.Configuration.GetConnectionString("elasticsearch") ?? "http://localhost:9200";
+// Elasticsearch credentials come from configuration so a deployed environment can point at a
+// managed cluster without a rebuild.
+var elasticSettings = builder.Configuration.GetSection("Elasticsearch");
+var elasticUri = builder.Configuration.GetConnectionString("elasticsearch")
+    ?? throw new InvalidOperationException("Missing connection string 'elasticsearch'.");
 var settings = new ElasticsearchClientSettings(new Uri(elasticUri))
-    .Authentication(new BasicAuthentication("elastic", "devpassword123"));
+    .Authentication(new BasicAuthentication(
+        elasticSettings["Username"] ?? throw new InvalidOperationException("Missing configuration 'Elasticsearch:Username'."),
+        elasticSettings["Password"] ?? throw new InvalidOperationException("Missing configuration 'Elasticsearch:Password'.")));
 builder.Services.AddSingleton(new ElasticsearchClient(settings));
+builder.Services.AddSingleton<ISearchIndexInitializer, SearchIndexInitializer>();
 
-builder.Services.AddEventBus(builder.Configuration, x =>
+builder.Services.AddEventBus(builder.Configuration, "search", x =>
 {
     x.AddConsumer<WorkflowStepAssignedConsumer>();
     x.AddConsumer<WorkflowCompletedConsumer>();
@@ -90,6 +98,16 @@ if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
+}
+
+try
+{
+    var indexInitializer = app.Services.GetRequiredService<ISearchIndexInitializer>();
+    await indexInitializer.EnsureIndexAsync(app.Lifetime.ApplicationStopping);
+}
+catch (Exception ex)
+{
+    app.Logger.LogWarning(ex, "Elasticsearch index initialization failed during startup; it will retry lazily on demand.");
 }
 
 app.MapSearchEndpoints();

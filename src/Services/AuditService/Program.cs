@@ -21,7 +21,7 @@ builder.AddServiceDefaults();
 builder.AddNpgsqlDbContext<AuditDbContext>("audit-db");
 
 var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = jwtSettings["Secret"] ?? "super_secret_key_which_is_at_least_32_characters_long_for_security";
+var secretKey = builder.Configuration.GetRequiredJwtSecret();
 
 builder.Services.AddAuthentication(options =>
 {
@@ -44,7 +44,7 @@ builder.Services.AddAuthentication(options =>
 
 builder.Services.AddAuthorization();
 
-builder.Services.AddEventBus(builder.Configuration, x =>
+builder.Services.AddEventBus(builder.Configuration, "audit", x =>
 {
     x.AddConsumer<AuditLogCreatedConsumer>();
 });
@@ -86,10 +86,14 @@ if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
+}
 
-    using var scope = app.Services.CreateScope();
+// Apply EF Core migrations in every environment. MigrateAsync issues raw DDL, so the
+// append-only SaveChanges guard in AuditDbContext does not block it.
+using (var scope = app.Services.CreateScope())
+{
     var dbContext = scope.ServiceProvider.GetRequiredService<AuditDbContext>();
-    await dbContext.Database.EnsureCreatedAsync();
+    await dbContext.Database.MigrateAsync();
 }
 
 app.MapAuditEndpoints();

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
 using SharedKernel.Domain;
 
 namespace WorkflowService.Domain;
@@ -13,7 +14,10 @@ public class WorkflowInstance : AggregateRoot<Guid>
     public string EntityType { get; set; } = string.Empty; 
     public Guid EntityId { get; set; }
     public int CurrentStepOrder { get; set; } = 1;
-    public string Status { get; set; } = "Pending"; 
+    public string Status { get; set; } = "Pending";
+
+    [ConcurrencyCheck]
+    public Guid ConcurrencyStamp { get; set; } = Guid.NewGuid();
 
     public virtual ICollection<WorkflowHistory> HistoryEntries { get; set; } = new List<WorkflowHistory>();
 

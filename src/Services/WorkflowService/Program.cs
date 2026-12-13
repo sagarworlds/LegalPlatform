@@ -14,7 +14,7 @@ builder.AddServiceDefaults();
 builder.AddNpgsqlDbContext<WorkflowDbContext>("workflow-db");
 
 var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = jwtSettings["Secret"] ?? "super_secret_key_which_is_at_least_32_characters_long_for_security";
+var secretKey = builder.Configuration.GetRequiredJwtSecret();
 
 builder.Services.AddAuthentication(options =>
 {
@@ -37,7 +37,7 @@ builder.Services.AddAuthentication(options =>
 
 builder.Services.AddAuthorization();
 
-builder.Services.AddEventBus(builder.Configuration);
+builder.Services.AddEventBus(builder.Configuration, "workflow");
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
@@ -76,10 +76,13 @@ if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
+}
 
-    using var scope = app.Services.CreateScope();
+// Apply EF Core migrations in every environment.
+using (var scope = app.Services.CreateScope())
+{
     var dbContext = scope.ServiceProvider.GetRequiredService<WorkflowDbContext>();
-    await dbContext.Database.EnsureCreatedAsync();
+    await dbContext.Database.MigrateAsync();
 }
 
 app.MapWorkflowEndpoints();

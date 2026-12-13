@@ -1,7 +1,7 @@
 using System;
 using System.Linq;
-using System.Security.Claims;
 using System.Threading.Tasks;
+using Contracts;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -22,41 +22,36 @@ public static class ReportingEndpoints
         HttpContext httpContext,
         ReportingDbContext dbContext)
     {
-        var (_, tenantId) = GetUserContext(httpContext);
+        if (!httpContext.TryGetUserContext(out _, out var tenantId))
+        {
+            return httpContext.TryGetUserId(out _) ? Results.Forbid() : Results.Unauthorized();
+        }
 
-        var aggregates = await dbContext.MetricAggregates
+        if (!httpContext.User.HasAnyRole(PlatformRoles.ReportingAllowed))
+        {
+            return Results.Forbid();
+        }
+
+        var totals = await dbContext.MetricAggregates
+            .AsNoTracking()
             .Where(m => m.TenantId == tenantId)
+            .GroupBy(m => m.MetricName)
+            .Select(g => new { MetricName = g.Key, Total = g.Sum(x => x.Value) })
             .ToListAsync();
 
-        var workflowsAssigned = aggregates
-            .Where(m => m.MetricName == "WorkflowsAssigned")
-            .Sum(m => m.Value);
-
-        var workflowsCompleted = aggregates
-            .Where(m => m.MetricName == "WorkflowsCompleted")
-            .Sum(m => m.Value);
+        var workflowsAssigned = totals.FirstOrDefault(t => t.MetricName == "WorkflowsAssigned")?.Total ?? 0;
+        var workflowsCompleted = totals.FirstOrDefault(t => t.MetricName == "WorkflowsCompleted")?.Total ?? 0;
 
         var stats = new
         {
             WorkflowsAssigned = workflowsAssigned,
             WorkflowsCompleted = workflowsCompleted,
-            CompletionRate = workflowsAssigned > 0 
-                ? (double)workflowsCompleted / workflowsAssigned * 100 
+            CompletionRate = workflowsAssigned > 0
+                ? Math.Min(100.0, (double)workflowsCompleted / workflowsAssigned * 100)
                 : 0.0,
             LastUpdated = DateTime.UtcNow
         };
 
         return Results.Ok(stats);
-    }
-
-    private static (Guid UserId, Guid TenantId) GetUserContext(HttpContext httpContext)
-    {
-        var userIdStr = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier);
-        var tenantIdStr = httpContext.User.FindFirstValue("organizationId") ?? httpContext.User.FindFirstValue("tenant_id");
-
-        var userId = Guid.TryParse(userIdStr, out var u) ? u : Guid.Empty;
-        var tenantId = Guid.TryParse(tenantIdStr, out var t) ? t : Guid.Empty;
-
-        return (userId, tenantId);
     }
 }

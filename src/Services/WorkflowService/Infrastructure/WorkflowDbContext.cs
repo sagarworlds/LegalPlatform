@@ -22,6 +22,7 @@ public class WorkflowDbContext : DbContext
         {
             entity.HasKey(x => x.Id);
             entity.ToTable("WorkflowTemplates");
+            entity.HasIndex(x => x.TenantId);
         });
 
         modelBuilder.Entity<WorkflowStep>(entity =>
@@ -39,6 +40,7 @@ public class WorkflowDbContext : DbContext
         {
             entity.HasKey(x => x.Id);
             entity.ToTable("WorkflowInstances");
+            entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
 
             entity.HasOne(x => x.WorkflowTemplate)
                 .WithMany()

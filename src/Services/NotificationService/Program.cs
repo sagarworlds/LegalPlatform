@@ -22,7 +22,7 @@ builder.AddServiceDefaults();
 builder.AddNpgsqlDbContext<NotificationDbContext>("notification-db");
 
 var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = jwtSettings["Secret"] ?? "super_secret_key_which_is_at_least_32_characters_long_for_security";
+var secretKey = builder.Configuration.GetRequiredJwtSecret();
 
 builder.Services.AddAuthentication(options =>
 {
@@ -49,7 +49,7 @@ builder.Services.AddScoped<INotificationProvider, EmailNotificationProvider>();
 builder.Services.AddScoped<INotificationProvider, SlackNotificationProvider>();
 builder.Services.AddScoped<INotificationDispatcher, NotificationDispatcher>();
 
-builder.Services.AddEventBus(builder.Configuration, x =>
+builder.Services.AddEventBus(builder.Configuration, "notification", x =>
 {
     x.AddConsumer<UserRegisteredConsumer>();
     x.AddConsumer<WorkflowStepAssignedConsumer>();
@@ -93,10 +93,13 @@ if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
+}
 
-    using var scope = app.Services.CreateScope();
+// Apply EF Core migrations in every environment.
+using (var scope = app.Services.CreateScope())
+{
     var dbContext = scope.ServiceProvider.GetRequiredService<NotificationDbContext>();
-    await dbContext.Database.EnsureCreatedAsync();
+    await dbContext.Database.MigrateAsync();
 }
 
 app.MapNotificationEndpoints();

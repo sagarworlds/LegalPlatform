@@ -1,7 +1,7 @@
 using System;
 using System.Threading.Tasks;
-using MassTransit;
 using Contracts;
+using MassTransit;
 using NotificationService.Domain;
 using NotificationService.Providers;
 
@@ -19,7 +19,7 @@ public class WorkflowStepAssignedConsumer : IConsumer<WorkflowStepAssignedIntegr
     public async Task Consume(ConsumeContext<WorkflowStepAssignedIntegrationEvent> context)
     {
         var @event = context.Message;
-        var assigneeUserId = Guid.Empty; 
+        var assigneeUserId = Guid.Empty;
 
         var slackAlert = new Notification(
             Guid.NewGuid(),
@@ -28,9 +28,10 @@ public class WorkflowStepAssignedConsumer : IConsumer<WorkflowStepAssignedIntegr
             channel: "Slack",
             subject: "Workflow Step Assigned",
             message: $"A new workflow step '{@event.StepName}' is pending review for {@event.EntityType} {@event.EntityId}. Required Role: {@event.AssignedRole}.",
-            priority: "High"
+            priority: "High",
+            sourceEventId: context.MessageId ?? @event.Id
         );
 
-        await _dispatcher.DispatchAsync(slackAlert);
+        await _dispatcher.DispatchAsync(slackAlert, context.CancellationToken);
     }
 }

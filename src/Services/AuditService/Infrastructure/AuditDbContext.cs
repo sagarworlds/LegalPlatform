@@ -1,9 +1,9 @@
-using Microsoft.EntityFrameworkCore;
 using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AuditService.Domain;
+using Microsoft.EntityFrameworkCore;
 
 namespace AuditService.Infrastructure;
 
@@ -23,19 +23,25 @@ public class AuditDbContext : DbContext
         {
             entity.HasKey(x => x.Id);
             entity.ToTable("AuditLogs");
+
+            entity.HasIndex(x => x.SourceEventId)
+                .IsUnique()
+                .HasFilter("\"SourceEventId\" IS NOT NULL");
+
+            entity.HasIndex(x => new { x.TenantId, x.Timestamp });
         });
     }
 
-    public override int SaveChanges()
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
         PreventModifications();
-        return base.SaveChanges();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
     }
 
-    public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
         PreventModifications();
-        return base.SaveChangesAsync(cancellationToken);
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
     }
 
     private void PreventModifications()

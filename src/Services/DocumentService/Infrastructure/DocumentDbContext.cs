@@ -20,6 +20,7 @@ public class DocumentDbContext : DbContext
         {
             entity.HasKey(x => x.Id);
             entity.ToTable("Documents");
+            entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
 
             entity.HasOne(x => x.CurrentVersion)
                 .WithMany()
@@ -31,6 +32,13 @@ public class DocumentDbContext : DbContext
         {
             entity.HasKey(x => x.VersionId);
             entity.ToTable("DocumentVersions");
+
+            entity.HasIndex(x => new { x.DocumentId, x.VersionNumber })
+                .IsUnique();
+
+            entity.HasIndex(x => x.DocumentId)
+                .IsUnique()
+                .HasFilter("\"IsCurrent\" = true");
 
             entity.HasOne(x => x.Document)
                 .WithMany(x => x.Versions)

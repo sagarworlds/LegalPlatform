@@ -20,7 +20,7 @@ public class CaseDbContext : DbContext
         {
             entity.HasKey(x => x.Id);
             entity.ToTable("Cases");
-            entity.HasIndex(x => x.CaseNumber).IsUnique();
+            entity.HasIndex(x => new { x.TenantId, x.CaseNumber }).IsUnique();
         });
 
         modelBuilder.Entity<CaseTimeline>(entity =>

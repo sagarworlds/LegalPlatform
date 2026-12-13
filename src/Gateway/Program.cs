@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using System.Threading.RateLimiting;
 
@@ -5,40 +6,74 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
 
-// Enable CORS for local Angular development portal
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
+var configuredOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
+var allowedOrigins = configuredOrigins is { Length: > 0 }
+    ? configuredOrigins
+    : builder.Environment.IsDevelopment()
+        ? ["http://localhost:4200", "https://localhost:4200"]
+        : [];
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("CorsPolicy", policy =>
     {
-        policy.AllowAnyOrigin()
-              .AllowAnyMethod()
-              .AllowAnyHeader();
+        if (allowedOrigins.Length > 0)
+        {
+            policy.WithOrigins(allowedOrigins)
+                  .AllowAnyMethod()
+                  .AllowAnyHeader()
+                  .AllowCredentials();
+        }
     });
 });
 
 builder.Services.AddRateLimiter(options =>
 {
-    options.AddFixedWindowLimiter("FixedWindowPolicy", opt =>
+    options.AddPolicy("FixedWindowPolicy", httpContext =>
     {
-        opt.PermitLimit = 100;
-        opt.Window = TimeSpan.FromMinutes(1);
-        opt.QueueLimit = 10;
-        opt.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        var clientIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var isAuthEndpoint = httpContext.Request.Path.StartsWithSegments("/api/v1/identity");
+        var partitionKey = isAuthEndpoint ? $"auth:{clientIp}" : $"api:{clientIp}";
+        var permitLimit = isAuthEndpoint ? 30 : 100;
+
+        return RateLimitPartition.GetFixedWindowLimiter(partitionKey, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = permitLimit,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+            AutoReplenishment = true
+        });
     });
 
     options.RejectionStatusCode = 429;
 });
 
+// Cluster destinations are logical service names ("https+http://identityservice"). The service
+// discovery resolver turns them into real addresses from the services__* variables the host
+// injects, so nothing here hardcodes a port.
 builder.Services.AddReverseProxy()
-    .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
+    .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"))
+    .AddServiceDiscoveryDestinationResolver();
 
 var app = builder.Build();
+
+app.UseForwardedHeaders();
+
+// Register exception handling before CORS/rate-limiting so error responses preserve CORS headers.
+app.UseExceptionHandler();
 
 app.UseCors("CorsPolicy");
 
 app.UseRateLimiter();
 
-app.MapDefaultEndpoints();
+app.MapDefaultEndpoints(includeExceptionHandler: false);
 
 app.MapReverseProxy();
 

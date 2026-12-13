@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
 using SharedKernel.Domain;
 
 namespace DocumentService.Domain;
@@ -12,6 +13,9 @@ public class Document : AggregateRoot<Guid>
     public Guid OwnerId { get; set; }
     public DateTime CreatedDate { get; set; } = DateTime.UtcNow;
     public string Status { get; set; } = "Active"; 
+
+    [ConcurrencyCheck]
+    public Guid ConcurrencyStamp { get; set; } = Guid.NewGuid();
 
     public Guid? CurrentVersionId { get; set; }
     public virtual DocumentVersion? CurrentVersion { get; set; }

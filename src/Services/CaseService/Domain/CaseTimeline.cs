@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json.Serialization;
 
 namespace CaseService.Domain;
 
@@ -6,6 +7,7 @@ public class CaseTimeline
 {
     public Guid Id { get; set; }
     public Guid CaseId { get; set; }
+    [JsonIgnore]
     public virtual Case Case { get; set; } = null!;
     
     public string EventDescription { get; set; } = string.Empty;

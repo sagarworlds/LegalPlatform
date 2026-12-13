@@ -1,8 +1,9 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
+using MailKit.Net.Smtp;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using MailKit.Net.Smtp;
 using MimeKit;
 using NotificationService.Domain;
 
@@ -21,35 +22,62 @@ public class EmailNotificationProvider : INotificationProvider
         _logger = logger;
     }
 
-    public async Task<bool> SendAsync(Notification notification)
+    public async Task<bool> SendAsync(Notification notification, CancellationToken cancellationToken = default)
     {
+        if (string.IsNullOrWhiteSpace(notification.RecipientEmail))
+        {
+            _logger.LogError("Notification {NotificationId} has no recipient address; cannot send email.", notification.Id);
+            return false;
+        }
+
+        if (!MailboxAddress.TryParse(notification.RecipientEmail.Trim(), out var recipientAddress))
+        {
+            _logger.LogError("Notification {NotificationId} has an invalid recipient address; cannot send email.", notification.Id);
+            return false;
+        }
+
+        var smtp = _configuration.GetSection("Smtp");
+        var host = smtp["Host"] ?? "localhost";
+        var port = int.TryParse(smtp["Port"], out var p) ? p : 1025;
+        var user = smtp["User"];
+        var password = smtp["Password"];
+
+        // Mailpit accepts plaintext with no auth; hosted providers require StartTls plus credentials.
+        var socketOptions = bool.TryParse(smtp["UseStartTls"], out var useStartTls) && useStartTls
+            ? MailKit.Security.SecureSocketOptions.StartTls
+            : MailKit.Security.SecureSocketOptions.None;
+
+        var message = new MimeMessage();
+        message.From.Add(new MailboxAddress(
+            smtp["FromName"] ?? "Legal Platform",
+            smtp["FromAddress"] ?? "no-reply@legalplatform.com"));
+        message.To.Add(recipientAddress);
+        message.Subject = notification.Subject;
+        message.Body = new TextPart("plain")
+        {
+            Text = notification.Message
+        };
+
         try
         {
-            var host = _configuration["ConnectionStrings:mailpit:host"] ?? "localhost";
-            var portStr = _configuration["ConnectionStrings:mailpit:port"] ?? "1025";
-            var port = int.TryParse(portStr, out var p) ? p : 1025;
-
-            var message = new MimeMessage();
-            message.From.Add(new MailboxAddress("Legal Platform", "no-reply@legalplatform.com"));
-            message.To.Add(new MailboxAddress("User", $"{notification.UserId}@legalplatform.com"));
-            message.Subject = notification.Subject;
-            message.Body = new TextPart("plain")
-            {
-                Text = notification.Message
-            };
-
             using var client = new SmtpClient();
-            await client.ConnectAsync(host, port, MailKit.Security.SecureSocketOptions.None);
-            await client.SendAsync(message);
-            await client.DisconnectAsync(true);
+            await client.ConnectAsync(host, port, socketOptions, cancellationToken);
 
-            _logger.LogInformation("Email notification sent successfully to {UserId} via Mailpit at {Host}:{Port}", notification.UserId, host, port);
+            if (!string.IsNullOrWhiteSpace(user))
+            {
+                await client.AuthenticateAsync(user, password ?? string.Empty, cancellationToken);
+            }
+
+            await client.SendAsync(message, cancellationToken);
+            await client.DisconnectAsync(true, cancellationToken);
+
+            _logger.LogInformation("Email notification {NotificationId} sent via {Host}:{Port}", notification.Id, host, port);
             return true;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to send email notification to {UserId}", notification.UserId);
-            return false;
+            _logger.LogError(ex, "Failed to send email notification {NotificationId} via {Host}:{Port}", notification.Id, host, port);
+            throw;
         }
     }
 }

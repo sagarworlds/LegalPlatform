@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -17,9 +18,19 @@ public class TokenService : ITokenService
         _configuration = configuration;
     }
 
+    public static double GetExpiryMinutes(IConfiguration configuration)
+    {
+        var expiryMinStr = configuration["JwtSettings:ExpiryInMinutes"];
+        return double.TryParse(expiryMinStr, NumberStyles.Float, CultureInfo.InvariantCulture, out var expiryMinutes)
+               && double.IsFinite(expiryMinutes)
+               && expiryMinutes > 0
+            ? expiryMinutes
+            : 60d;
+    }
+
     public string GenerateAccessToken(ApplicationUser user, IList<string> roles)
     {
-        var secretKey = _configuration["JwtSettings:Secret"] ?? "super_secret_key_which_is_at_least_32_characters_long_for_security";
+        var secretKey = _configuration.GetRequiredJwtSecret();
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey));
 
         var claims = new List<Claim>
@@ -27,8 +38,8 @@ public class TokenService : ITokenService
             new(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new(ClaimTypes.Email, user.Email ?? string.Empty),
             new(ClaimTypes.Name, user.UserName ?? string.Empty),
-            new("firstName", user.FirstName),
-            new("lastName", user.LastName)
+            new("firstName", user.FirstName ?? string.Empty),
+            new("lastName", user.LastName ?? string.Empty)
         };
 
         if (user.OrganizationId.HasValue)
@@ -41,11 +52,11 @@ public class TokenService : ITokenService
             claims.Add(new Claim(ClaimTypes.Role, role));
         }
 
-        var expiryMinStr = _configuration["JwtSettings:ExpiryInMinutes"] ?? "60";
+        var expiryMinutes = GetExpiryMinutes(_configuration);
         var tokenDescriptor = new SecurityTokenDescriptor
         {
             Subject = new ClaimsIdentity(claims),
-            Expires = DateTime.UtcNow.AddMinutes(double.Parse(expiryMinStr)),
+            Expires = DateTime.UtcNow.AddMinutes(expiryMinutes),
             Issuer = _configuration["JwtSettings:Issuer"] ?? "LegalPlatform.Identity",
             Audience = _configuration["JwtSettings:Audience"] ?? "LegalPlatform.Clients",
             SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256Signature)
@@ -66,7 +77,7 @@ public class TokenService : ITokenService
 
     public System.Security.Claims.ClaimsPrincipal GetPrincipalFromExpiredToken(string token)
     {
-        var secretKey = _configuration["JwtSettings:Secret"] ?? "super_secret_key_which_is_at_least_32_characters_long_for_security";
+        var secretKey = _configuration.GetRequiredJwtSecret();
         
         var tokenValidationParameters = new TokenValidationParameters
         {

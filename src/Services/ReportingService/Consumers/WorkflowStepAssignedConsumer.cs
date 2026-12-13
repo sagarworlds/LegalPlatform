@@ -1,8 +1,6 @@
-using System;
 using System.Threading.Tasks;
-using MassTransit;
 using Contracts;
-using ReportingService.Domain;
+using MassTransit;
 using ReportingService.Infrastructure;
 
 namespace ReportingService.Consumers;
@@ -16,18 +14,14 @@ public class WorkflowStepAssignedConsumer : IConsumer<WorkflowStepAssignedIntegr
         _dbContext = dbContext;
     }
 
-    public async Task Consume(ConsumeContext<WorkflowStepAssignedIntegrationEvent> context)
+    public Task Consume(ConsumeContext<WorkflowStepAssignedIntegrationEvent> context)
     {
         var @event = context.Message;
-
-        var aggregate = new MetricAggregate(
-            Guid.NewGuid(),
+        return WorkflowMetricRecorder.RecordOnceAsync(
+            _dbContext,
+            @event.WorkflowInstanceId,
             @event.TenantId,
             metricName: "WorkflowsAssigned",
-            value: 1
-        );
-
-        _dbContext.MetricAggregates.Add(aggregate);
-        await _dbContext.SaveChangesAsync();
+            context.CancellationToken);
     }
 }

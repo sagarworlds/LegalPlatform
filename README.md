@@ -11,7 +11,7 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 ```
                          +----------------------------------+
                          |       Gateway (YARP Proxy)       |
-                         |          localhost:5000          |
+                         |  http://localhost:5000 / :5001   |
                          +-----------------+----------------+
                                            |
     +-------------------+------------------+------------------+-------------------+
@@ -37,9 +37,10 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 ## Key Features
 
 ### 1. Unified Gateway Routing & Security
-- **YARP Reverse Proxy**: Exposes all services on a single port (`5000`) with CORS allowed for client development.
-- **Centralized Rate Limiting**: Protects backend services using a `FixedWindowPolicy` mapping to max 100 requests per minute.
-- **Zero-Trust JWT**: Microservices decode and validate JWT signatures locally using a shared cryptographical secret.
+- **YARP Reverse Proxy**: Exposes all services on a single gateway (`http://localhost:5000` / `https://localhost:5001`) with CORS allowed for client development.
+- **Centralized Rate Limiting**: Protects backend services using a `FixedWindowPolicy` (30 requests/minute on `/api/v1/identity/*`, 100 requests/minute on all other API routes).
+- **Zero-Trust JWT**: Microservices decode and validate JWT signatures locally using a shared cryptographical secret (`JwtSettings:Secret`).
+- **Authentication & Refresh Flow**: `IdentityService` issues short-lived JWT access tokens alongside rotating 7-day refresh tokens via `POST /api/v1/identity/login`, `POST /api/v1/identity/register` (assigning the default `User` role), and `POST /api/v1/identity/refresh`. The Angular portal stores tokens in `sessionStorage`, refreshes expired tokens automatically on `401` responses, and derives authorization context strictly from signed JWT claims.
 
 ### 2. Document & Case Management
 - **Hybrid Versioning**: DB metadata matches PostgreSQL while physical files store immutably in a local S3-compatible **MinIO** container.
@@ -56,7 +57,7 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 ### 5. Centralized Audit Trail
 - **Immutable DbContext**: Database context rejects all updates/deletes in the application layer, guaranteeing write-once persistence.
 - **Tamper Detection**: Computes a SHA-256 integrity hash of audit fields on insertion.
-- **Forensic Access**: Server-side tenant-filtering checks caller role claims (`SystemAdmin` gets global scope; `ComplianceOfficer` scopes to own tenant). Export actions are themselves audited.
+- **Forensic Access**: Server-side tenant-filtering checks caller role claims (`SystemAdmin` gets global scope; `ComplianceOfficer`, `SecurityAuditor`, and `OrganizationAdmin` scope to their own tenant). Export actions are themselves audited.
 
 ---
 
@@ -95,7 +96,7 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 
 ### Prerequisites
 - **Node.js**: v20.x installed.
-- **Docker / Podman**: Required for hosting .NET Aspire containers (PostgreSQL, Redis, RabbitMQ, MinIO, Mailpit, Elasticsearch).
+- **Docker / Podman**: Required for hosting .NET Aspire containers (PostgreSQL, RabbitMQ, MinIO, Mailpit, Elasticsearch).
 - **.NET SDK**: .NET 10 installed.
 
 ### Step 1: Run the Backend Orchestrator
@@ -123,7 +124,7 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
    ```powershell
    npm start
    ```
-4. Open [http://localhost:4200](http://localhost:4200) in your browser. Use the Simulated Profiles panel to test different user access contexts.
+4. Open [http://localhost:4200](http://localhost:4200) in your browser. Sign in with an existing account or use **Create Account** to register a new user (which defaults to the `User` role; elevated roles such as `SystemAdmin`, `ComplianceOfficer`, `SecurityAuditor`, or `OrganizationAdmin` are assigned server-side via JWT claims).
 
 ### Step 3: Running Tests
 Run all unit and integration tests:

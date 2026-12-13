@@ -23,7 +23,34 @@ public class GlobalExceptionHandler : IExceptionHandler
         Exception exception,
         CancellationToken cancellationToken)
     {
+        if (exception is OperationCanceledException && httpContext.RequestAborted.IsCancellationRequested)
+        {
+            _logger.LogDebug("Request was aborted by the client on path {Path}. Trace ID: {TraceId}", httpContext.Request.Path, httpContext.TraceIdentifier);
+            httpContext.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
+            return true;
+        }
+
         var traceId = httpContext.TraceIdentifier;
+
+        if (exception is BadHttpRequestException badRequest)
+        {
+            _logger.LogWarning(badRequest, "Invalid HTTP request on path {Path}. Trace ID: {TraceId}", httpContext.Request.Path, traceId);
+
+            var badRequestProblem = new ProblemDetails
+            {
+                Status = badRequest.StatusCode,
+                Title = "Invalid request",
+                Detail = badRequest.Message,
+                Instance = httpContext.Request.Path,
+            };
+            badRequestProblem.Extensions.Add("traceId", traceId);
+
+            httpContext.Response.StatusCode = badRequest.StatusCode;
+            httpContext.Response.ContentType = "application/problem+json";
+            await httpContext.Response.WriteAsJsonAsync(badRequestProblem, cancellationToken);
+            return true;
+        }
+
         _logger.LogError(exception, "An unhandled exception occurred on path {Path}. Trace ID: {TraceId}", httpContext.Request.Path, traceId);
 
         var problemDetails = new ProblemDetails

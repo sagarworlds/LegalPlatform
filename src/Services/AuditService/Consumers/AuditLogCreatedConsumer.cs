@@ -1,11 +1,11 @@
 using System;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading.Tasks;
-using MassTransit;
-using Contracts;
 using AuditService.Domain;
 using AuditService.Infrastructure;
+using Contracts;
+using MassTransit;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace AuditService.Consumers;
 
@@ -21,36 +21,47 @@ public class AuditLogCreatedConsumer : IConsumer<AuditLogCreatedIntegrationEvent
     public async Task Consume(ConsumeContext<AuditLogCreatedIntegrationEvent> context)
     {
         var @event = context.Message;
+        var eventId = context.MessageId ?? @event.Id;
+
+        var alreadyExists = await _dbContext.AuditLogs
+            .AsNoTracking()
+            .AnyAsync(a => a.SourceEventId == eventId, context.CancellationToken);
+
+        if (alreadyExists)
+        {
+            return;
+        }
 
         var log = new AuditLog(
             Guid.NewGuid(),
             @event.TenantId,
             @event.UserId,
-            @event.ServiceName,
-            @event.EntityType,
-            @event.EntityId,
-            @event.Action,
-            @event.OldValues,
-            @event.NewValues,
-            @event.IPAddress,
-            @event.UserAgent,
-            @event.CorrelationId,
-            @event.TraceId,
-            @event.Outcome,
-            hash: string.Empty
+            @event.ServiceName ?? string.Empty,
+            @event.EntityType ?? string.Empty,
+            @event.EntityId ?? string.Empty,
+            @event.Action ?? string.Empty,
+            @event.OldValues ?? string.Empty,
+            @event.NewValues ?? string.Empty,
+            @event.IPAddress ?? string.Empty,
+            @event.UserAgent ?? string.Empty,
+            @event.CorrelationId ?? string.Empty,
+            @event.TraceId ?? string.Empty,
+            @event.Outcome ?? string.Empty,
+            hash: string.Empty,
+            sourceEventId: eventId
         );
 
-        log.Hash = ComputeRecordHash(log);
+        log.Hash = AuditLog.ComputeCanonicalHash(log);
 
         _dbContext.AuditLogs.Add(log);
-        await _dbContext.SaveChangesAsync();
-    }
 
-    private string ComputeRecordHash(AuditLog log)
-    {
-        var rawData = $"{log.Timestamp:O}|{log.TenantId}|{log.UserId}|{log.ServiceName}|{log.EntityType}|{log.EntityId}|{log.Action}|{log.OldValues}|{log.NewValues}|{log.IPAddress}|{log.UserAgent}|{log.CorrelationId}|{log.TraceId}|{log.Outcome}";
-        using var sha256 = SHA256.Create();
-        var bytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(rawData));
-        return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+        try
+        {
+            await _dbContext.SaveChangesAsync(context.CancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            _dbContext.Entry(log).State = EntityState.Detached;
+        }
     }
 }
