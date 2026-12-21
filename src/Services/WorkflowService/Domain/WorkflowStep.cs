@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json.Serialization;
 
 namespace WorkflowService.Domain;
 
@@ -6,6 +7,8 @@ public class WorkflowStep
 {
     public Guid StepId { get; set; }
     public Guid WorkflowTemplateId { get; set; }
+
+    [JsonIgnore]
     public virtual WorkflowTemplate WorkflowTemplate { get; set; } = null!;
 
     public int StepOrder { get; set; }

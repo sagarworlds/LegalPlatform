@@ -12,6 +12,7 @@ var minio = builder.AddContainer("minio", "minio/minio")
     .WithArgs("server", "/data", "--console-address", ":9001")
     .WithHttpEndpoint(targetPort: 9000, port: 9000, name: "api")
     .WithHttpEndpoint(targetPort: 9001, port: 9001, name: "console")
+    .WithHttpHealthCheck("/minio/health/live", endpointName: "api")
     .WithEnvironment("MINIO_ROOT_USER", "minioadmin")
     .WithEnvironment("MINIO_ROOT_PASSWORD", "minioadmin");
 
@@ -19,7 +20,8 @@ var minio = builder.AddContainer("minio", "minio/minio")
 var mailpit = builder.AddContainer("mailpit", "axllent/mailpit")
     .WithImageTag("latest")
     .WithHttpEndpoint(targetPort: 8025, port: 8025, name: "web")
-    .WithHttpEndpoint(targetPort: 1025, port: 1025, name: "smtp");
+    .WithHttpEndpoint(targetPort: 1025, port: 1025, name: "smtp")
+    .WithHttpHealthCheck("/livez", endpointName: "web");
 
 // Elasticsearch container with basic security enabled
 var elasticsearch = builder.AddContainer("elasticsearch", "docker.elastic.co/elasticsearch/elasticsearch")
@@ -69,6 +71,7 @@ var documentService = builder.AddProject<Projects.DocumentService>("documentserv
     .WithReference(documentDb)
     .WaitFor(documentDb)
     .WithReference(minio.GetEndpoint("api"))
+    .WaitFor(minio)
     .WithReference(redis)
     .WaitFor(redis)
     .WithReference(rabbitmq)
@@ -94,6 +97,7 @@ var notificationService = builder.AddProject<Projects.NotificationService>("noti
     .WithReference(notificationDb)
     .WaitFor(notificationDb)
     .WithReference(mailpit.GetEndpoint("smtp"))
+    .WaitFor(mailpit)
     .WithReference(redis)
     .WaitFor(redis)
     .WithReference(rabbitmq)

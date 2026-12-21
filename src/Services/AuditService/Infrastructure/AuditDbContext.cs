@@ -36,10 +36,22 @@ public class AuditDbContext : DbContext
         return base.SaveChanges();
     }
 
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        PreventModifications();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
         PreventModifications();
         return base.SaveChangesAsync(cancellationToken);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        PreventModifications();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
     }
 
     /// <summary>

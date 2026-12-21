@@ -4,14 +4,24 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
 
-// Enable CORS for local Angular development portal
+var configuredOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
+var allowedOrigins = configuredOrigins is { Length: > 0 }
+    ? configuredOrigins
+    : builder.Environment.IsDevelopment()
+        ? ["http://localhost:4200", "https://localhost:4200"]
+        : [];
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("CorsPolicy", policy =>
     {
-        policy.AllowAnyOrigin()
-              .AllowAnyMethod()
-              .AllowAnyHeader();
+        if (allowedOrigins.Length > 0)
+        {
+            policy.WithOrigins(allowedOrigins)
+                  .AllowAnyMethod()
+                  .AllowAnyHeader()
+                  .AllowCredentials();
+        }
     });
 });
 
@@ -27,11 +37,14 @@ builder.Services.AddReverseProxy()
 
 var app = builder.Build();
 
+// Register exception handling before CORS/rate-limiting so error responses preserve CORS headers.
+app.UseExceptionHandler();
+
 app.UseCors("CorsPolicy");
 
 app.UseRateLimiter();
 
-app.MapDefaultEndpoints();
+app.MapDefaultEndpoints(includeExceptionHandler: false);
 
 app.MapReverseProxy();
 

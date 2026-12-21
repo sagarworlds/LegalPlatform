@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json.Serialization;
 
 namespace DocumentService.Domain;
 
@@ -6,6 +7,7 @@ public class DocumentVersion
 {
     public Guid VersionId { get; set; }
     public Guid DocumentId { get; set; }
+    [JsonIgnore]
     public virtual Document Document { get; set; } = null!;
     
     public int VersionNumber { get; set; }
