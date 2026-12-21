@@ -1,0 +1,30 @@
+<div class="space-y-6">
+  <div class="flex justify-between items-center">
+    <h1 class="page-title">Notifications</h1>
+    <span class="text-xs text-slate-400" data-testid="unread">{{ unread() }} unread</span>
+  </div>
+
+  <app-error-banner [message]="error()" (dismissed)="error.set('')" />
+
+  @if (loading()) {
+    <p class="muted">Loading...</p>
+  } @else if (notifications().length === 0) {
+    <p class="muted" data-testid="empty">You have no notifications.</p>
+  }
+
+  <ul class="space-y-3">
+    @for (n of notifications(); track n.id) {
+      <li class="p-5 bg-slate-900/50 border rounded-xl flex justify-between items-start gap-4"
+          [class]="n.isRead ? 'border-slate-800/80' : 'border-sky-500/40'" data-testid="notification">
+        <div>
+          <h2 class="font-bold text-slate-200 text-sm" [class.text-slate-400]="n.isRead">{{ n.subject }}</h2>
+          <p class="text-xs text-slate-400 mt-1">{{ n.message }}</p>
+          <span class="muted block mt-2">{{ n.channel }} · {{ n.priority }} · {{ n.createdDate | date: 'medium' }}</span>
+        </div>
+        @if (!n.isRead) {
+          <button type="button" class="btn-secondary shrink-0" (click)="markRead(n)">Mark read</button>
+        }
+      </li>
+    }
+  </ul>
+</div>

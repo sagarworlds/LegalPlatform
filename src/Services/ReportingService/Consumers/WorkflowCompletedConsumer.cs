@@ -1,6 +1,9 @@
+using System;
 using System.Threading.Tasks;
-using Contracts;
 using MassTransit;
+using Microsoft.EntityFrameworkCore;
+using Contracts;
+using ReportingService.Domain;
 using ReportingService.Infrastructure;
 
 namespace ReportingService.Consumers;
@@ -14,14 +17,24 @@ public class WorkflowCompletedConsumer : IConsumer<WorkflowCompletedIntegrationE
         _dbContext = dbContext;
     }
 
-    public Task Consume(ConsumeContext<WorkflowCompletedIntegrationEvent> context)
+    public async Task Consume(ConsumeContext<WorkflowCompletedIntegrationEvent> context)
     {
         var @event = context.Message;
-        return WorkflowMetricRecorder.RecordOnceAsync(
-            _dbContext,
-            @event.WorkflowInstanceId,
+
+        // One metric row per event, keyed by the event's id: a redelivered event must not be counted twice.
+        if (await _dbContext.MetricAggregates.AnyAsync(m => m.Id == @event.Id, context.CancellationToken))
+        {
+            return;
+        }
+
+        var aggregate = new MetricAggregate(
+            @event.Id,
             @event.TenantId,
             metricName: "WorkflowsCompleted",
-            context.CancellationToken);
+            value: 1
+        );
+
+        _dbContext.MetricAggregates.Add(aggregate);
+        await _dbContext.SaveChangesAsync(context.CancellationToken);
     }
 }

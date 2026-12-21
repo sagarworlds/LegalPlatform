@@ -1,16 +1,15 @@
-using System.Text;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Persistence;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.IdentityModel.Tokens;
 using UserService.Endpoints;
 using UserService.Infrastructure;
 using UserService.Consumers;
 using EventBus;
 using MassTransit;
+using ServiceDefaults.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -19,32 +18,11 @@ builder.AddServiceDefaults();
 // PostgreSQL Database integration via Aspire resource connection
 builder.AddNpgsqlDbContext<UserDbContext>("user-db");
 
-var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = builder.Configuration.GetRequiredJwtSecret();
-
-builder.Services.AddAuthentication(options =>
-{
-    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-})
-.AddJwtBearer(options =>
-{
-    options.TokenValidationParameters = new TokenValidationParameters
-    {
-        ValidateIssuer = true,
-        ValidateAudience = true,
-        ValidateLifetime = true,
-        ValidateIssuerSigningKey = true,
-        ValidIssuer = jwtSettings["Issuer"] ?? "LegalPlatform.Identity",
-        ValidAudience = jwtSettings["Audience"] ?? "LegalPlatform.Clients",
-        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey))
-    };
-});
-
-builder.Services.AddAuthorization();
+// Validates tokens issued by IdentityService; the endpoints used to be anonymous.
+builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
 // EventBus with registered consumer
-builder.Services.AddEventBus(builder.Configuration, "user", cfg =>
+builder.Services.AddEventBus<UserDbContext>("UserService", builder.Configuration, cfg =>
 {
     cfg.AddConsumer<UserRegisteredConsumer>();
 });
@@ -65,12 +43,9 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
-// Apply EF Core migrations in every environment.
-using (var scope = app.Services.CreateScope())
-{
-    var dbContext = scope.ServiceProvider.GetRequiredService<UserDbContext>();
-    await dbContext.Database.MigrateAsync();
-}
+// The schema comes from migrations in every environment. EnsureCreated, used before, created nothing outside Development
+// and never changed an existing database.
+await app.Services.MigrateDatabaseAsync<UserDbContext>();
 
 app.MapUserEndpoints();
 

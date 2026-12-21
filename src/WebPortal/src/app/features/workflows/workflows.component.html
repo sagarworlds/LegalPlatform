@@ -1,0 +1,124 @@
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+  <div class="lg:col-span-2 space-y-6">
+    <div class="flex flex-wrap justify-between items-center gap-3">
+      <h1 class="page-title">Workflows</h1>
+      @if (canManageTemplates()) {
+        <a routerLink="/workflows/templates" class="btn-secondary">Manage templates</a>
+      }
+    </div>
+
+    <div role="tablist" aria-label="Workflow filter" class="flex flex-wrap gap-2">
+      @for (f of filters; track f.value) {
+        <button type="button" role="tab" [attr.aria-selected]="filter() === f.value" (click)="setFilter(f.value)"
+                [class]="filter() === f.value ? 'btn-primary' : 'btn-secondary'">{{ f.label }}</button>
+      }
+    </div>
+
+    <app-error-banner [message]="error()" (dismissed)="error.set('')" />
+
+    @if (loading()) {
+      <p class="muted">Loading...</p>
+    } @else if (instances().length === 0) {
+      <p class="muted" data-testid="empty">{{ filter() === 'mine' ? 'Nothing is waiting for you.' : 'No workflows match.' }}</p>
+    }
+
+    <div class="grid gap-4">
+      @for (i of instances(); track i.id) {
+        <button type="button" (click)="open(i)" [class.border-sky-500]="selected()?.id === i.id" class="list-item" data-testid="workflow-row">
+          <div class="flex justify-between items-start gap-3">
+            <div>
+              <h2 class="font-bold text-slate-200">{{ i.templateName }}</h2>
+              <span class="text-xs text-slate-400 block mt-1">{{ i.entityType }} {{ i.entityId | shortId }}</span>
+            </div>
+            <span class="badge">{{ i.status }}</span>
+          </div>
+          @if (i.status === 'Pending' && i.currentStepName) {
+            <p class="text-xs text-slate-400 mt-3">
+              Waiting on <strong class="text-slate-300">{{ i.currentStepName }}</strong> ({{ i.currentStepRole }})
+              @if (i.canAction) { <span class="text-sky-400"> · your decision</span> }
+            </p>
+          }
+        </button>
+      }
+    </div>
+  </div>
+
+  <div class="space-y-6">
+    <section class="card" aria-labelledby="start-workflow">
+      <h2 id="start-workflow" class="text-sm font-bold text-slate-200 mb-4">Start a workflow</h2>
+      <form (ngSubmit)="start()" class="space-y-3">
+        <div>
+          <label for="wf-template" class="label">Template</label>
+          <select id="wf-template" name="templateId" class="input" [(ngModel)]="templateId">
+            <option value="">Choose a template</option>
+            @for (t of templates(); track t.id) {
+              <option [value]="t.id">{{ t.name }} ({{ t.steps.length }} steps)</option>
+            }
+          </select>
+        </div>
+        <div>
+          <label for="wf-entity-type" class="label">About a</label>
+          <select id="wf-entity-type" name="entityType" class="input" [(ngModel)]="entityType" (ngModelChange)="onEntityTypeChanged()">
+            @for (type of entityTypes; track type) {
+              <option [value]="type">{{ type }}</option>
+            }
+          </select>
+        </div>
+        <div>
+          <label for="wf-entity" class="label">{{ entityType }}</label>
+          <select id="wf-entity" name="entityId" class="input" [(ngModel)]="entityId">
+            <option value="">Choose...</option>
+            @for (option of entityOptions(); track option.id) {
+              <option [value]="option.id">{{ option.label }}</option>
+            }
+          </select>
+        </div>
+        <button type="submit" class="btn-primary w-full" [disabled]="saving()">Start workflow</button>
+      </form>
+    </section>
+
+    @if (selected(); as detail) {
+      <section class="card" aria-labelledby="wf-detail">
+        <div class="flex justify-between items-start gap-2 mb-1">
+          <h2 id="wf-detail" class="text-sm font-bold text-slate-200">{{ detail.templateName }}</h2>
+          <span class="badge">{{ detail.status }}</span>
+        </div>
+        <p class="muted mb-4">{{ detail.entityType }} {{ detail.entityId | shortId }}</p>
+
+        <ol class="space-y-2 mb-4" data-testid="steps">
+          @for (step of detail.steps; track step.stepId) {
+            <li class="text-xs flex items-center gap-2" [class.text-sky-400]="detail.status === 'Pending' && step.stepOrder === detail.currentStepOrder"
+                [class.text-slate-500]="detail.status === 'Pending' && step.stepOrder > detail.currentStepOrder">
+              <span class="font-mono">{{ step.stepOrder }}.</span>
+              <span class="font-medium">{{ step.stepName }}</span>
+              <span class="muted">{{ step.assignedRole }}</span>
+            </li>
+          }
+        </ol>
+
+        <h3 class="text-xs font-bold text-slate-300 mb-2">History</h3>
+        <ol class="space-y-3 max-h-48 overflow-y-auto pr-2 mb-4" data-testid="history">
+          @for (h of detail.history; track h.historyId) {
+            <li class="border-l-2 border-sky-500 pl-3 py-1">
+              <p class="text-xs text-slate-300"><strong>{{ h.action }}</strong> by {{ h.userId | shortId }}@if (h.comments) { — {{ h.comments }} }</p>
+              <span class="text-[10px] text-slate-500">{{ h.actionDate | date: 'short' }}</span>
+            </li>
+          }
+        </ol>
+
+        @if (canDecide()) {
+          <div class="space-y-3 pt-4 border-t border-slate-800">
+            <div>
+              <label for="wf-comments" class="label">Comments</label>
+              <input id="wf-comments" name="comments" type="text" class="input" [(ngModel)]="comments" />
+            </div>
+            <div class="flex gap-2">
+              <button type="button" class="btn-primary flex-1" [disabled]="saving()" (click)="decide('approve')">Approve</button>
+              <button type="button" class="btn-danger flex-1" [disabled]="saving()" (click)="decide('reject')">Reject</button>
+            </div>
+          </div>
+        }
+      </section>
+    }
+  </div>
+</div>

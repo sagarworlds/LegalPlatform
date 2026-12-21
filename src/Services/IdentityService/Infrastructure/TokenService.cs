@@ -1,45 +1,30 @@
-using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
-using System.Text;
-using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 using IdentityService.Domain;
+using ServiceDefaults.Security;
 
 namespace IdentityService.Infrastructure;
 
 public class TokenService : ITokenService
 {
-    private readonly IConfiguration _configuration;
+    private readonly JwtSettings _settings;
 
-    public TokenService(IConfiguration configuration)
+    public TokenService(JwtSettings settings)
     {
-        _configuration = configuration;
-    }
-
-    public static double GetExpiryMinutes(IConfiguration configuration)
-    {
-        var expiryMinStr = configuration["JwtSettings:ExpiryInMinutes"];
-        return double.TryParse(expiryMinStr, NumberStyles.Float, CultureInfo.InvariantCulture, out var expiryMinutes)
-               && double.IsFinite(expiryMinutes)
-               && expiryMinutes > 0
-            ? expiryMinutes
-            : 60d;
+        _settings = settings;
     }
 
     public string GenerateAccessToken(ApplicationUser user, IList<string> roles)
     {
-        var secretKey = _configuration.GetRequiredJwtSecret();
-        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey));
-
         var claims = new List<Claim>
         {
             new(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new(ClaimTypes.Email, user.Email ?? string.Empty),
             new(ClaimTypes.Name, user.UserName ?? string.Empty),
-            new("firstName", user.FirstName ?? string.Empty),
-            new("lastName", user.LastName ?? string.Empty)
+            new("firstName", user.FirstName),
+            new("lastName", user.LastName)
         };
 
         if (user.OrganizationId.HasValue)
@@ -52,14 +37,13 @@ public class TokenService : ITokenService
             claims.Add(new Claim(ClaimTypes.Role, role));
         }
 
-        var expiryMinutes = GetExpiryMinutes(_configuration);
         var tokenDescriptor = new SecurityTokenDescriptor
         {
             Subject = new ClaimsIdentity(claims),
-            Expires = DateTime.UtcNow.AddMinutes(expiryMinutes),
-            Issuer = _configuration["JwtSettings:Issuer"] ?? "LegalPlatform.Identity",
-            Audience = _configuration["JwtSettings:Audience"] ?? "LegalPlatform.Clients",
-            SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256Signature)
+            Expires = DateTime.UtcNow.AddMinutes(_settings.ExpiryInMinutes),
+            Issuer = _settings.Issuer,
+            Audience = _settings.Audience,
+            SigningCredentials = new SigningCredentials(_settings.SigningKey, SecurityAlgorithms.HmacSha256Signature)
         };
 
         var tokenHandler = new JwtSecurityTokenHandler();
@@ -77,23 +61,13 @@ public class TokenService : ITokenService
 
     public System.Security.Claims.ClaimsPrincipal GetPrincipalFromExpiredToken(string token)
     {
-        var secretKey = _configuration.GetRequiredJwtSecret();
-        
-        var tokenValidationParameters = new TokenValidationParameters
-        {
-            ValidateAudience = true,
-            ValidateIssuer = true,
-            ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey)),
-            ValidateLifetime = false, 
-            ValidIssuer = _configuration["JwtSettings:Issuer"] ?? "LegalPlatform.Identity",
-            ValidAudience = _configuration["JwtSettings:Audience"] ?? "LegalPlatform.Clients"
-        };
+        // Lifetime is the only check relaxed: refreshing is exactly the case where the access token has expired.
+        var tokenValidationParameters = _settings.CreateValidationParameters(validateLifetime: false);
 
         var tokenHandler = new JwtSecurityTokenHandler();
         var principal = tokenHandler.ValidateToken(token, tokenValidationParameters, out var securityToken);
-        
-        if (securityToken is not JwtSecurityToken jwtSecurityToken || 
+
+        if (securityToken is not JwtSecurityToken jwtSecurityToken ||
             !jwtSecurityToken.Header.Alg.Equals(SecurityAlgorithms.HmacSha256, StringComparison.InvariantCultureIgnoreCase))
         {
             throw new SecurityTokenException("Invalid token algorithm");

@@ -1,7 +1,7 @@
 using System;
 using System.Threading.Tasks;
-using Contracts;
 using MassTransit;
+using Contracts;
 using NotificationService.Domain;
 using NotificationService.Providers;
 
@@ -27,10 +27,9 @@ public class WorkflowCompletedConsumer : IConsumer<WorkflowCompletedIntegrationE
             channel: "Slack",
             subject: "Workflow Completed",
             message: $"Workflow '{@event.Title}' for {@event.EntityType} {@event.EntityId} has been {@event.Status.ToUpper()}.",
-            priority: "Normal",
-            sourceEventId: context.MessageId ?? @event.Id
+            priority: "Normal"
         );
 
-        await _dispatcher.DispatchAsync(slackAlert, context.CancellationToken);
+        await _dispatcher.DispatchAsync(slackAlert);
     }
 }

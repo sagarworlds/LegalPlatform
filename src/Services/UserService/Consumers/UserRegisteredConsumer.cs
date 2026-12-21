@@ -1,7 +1,6 @@
-using Contracts;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
+using Contracts;
 using UserService.Domain;
 using UserService.Infrastructure;
 
@@ -23,9 +22,11 @@ public class UserRegisteredConsumer : IConsumer<UserRegisteredIntegrationEvent>
         var message = context.Message;
         _logger.LogInformation("Consuming UserRegisteredIntegrationEvent for user {UserId}", message.UserId);
 
+        // The profile's id is the user's id, so a redelivered event must not try to insert it again (a primary-key violation
+        // would send the message to the error queue even though the work is already done).
         if (await _dbContext.UserProfiles.AnyAsync(p => p.Id == message.UserId, context.CancellationToken))
         {
-            _logger.LogInformation("User profile for {UserId} already exists; skipping duplicate event.", message.UserId);
+            _logger.LogInformation("User profile for {UserId} already exists; ignoring duplicate event.", message.UserId);
             return;
         }
 
@@ -38,15 +39,7 @@ public class UserRegisteredConsumer : IConsumer<UserRegisteredIntegrationEvent>
         );
 
         _dbContext.UserProfiles.Add(profile);
-        try
-        {
-            await _dbContext.SaveChangesAsync(context.CancellationToken);
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
-        {
-            _logger.LogInformation("User profile for {UserId} was concurrently created; skipping duplicate event.", message.UserId);
-            return;
-        }
+        await _dbContext.SaveChangesAsync(context.CancellationToken);
 
         _logger.LogInformation("Successfully created user profile for {UserId}", message.UserId);
     }

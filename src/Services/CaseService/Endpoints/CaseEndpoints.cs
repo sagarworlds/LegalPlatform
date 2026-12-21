@@ -1,16 +1,17 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using CaseService.Domain;
-using CaseService.Infrastructure;
-using Contracts;
-using EventBus.Abstractions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
+using CaseService.Domain;
+using CaseService.Infrastructure;
+using CaseService.Models;
+using Auditing;
+using EventBus.Abstractions;
+using Contracts;
+using ServiceDefaults.Security;
 
 namespace CaseService.Endpoints;
 
@@ -18,7 +19,8 @@ public static class CaseEndpoints
 {
     public static IEndpointRouteBuilder MapCaseEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var group = endpoints.MapGroup("/api/v1/cases").RequireAuthorization();
+        // TenantMember rejects tokens without an organization claim (403) before any handler runs.
+        var group = endpoints.MapGroup("/api/v1/cases").RequireAuthorization(Policies.TenantMember);
 
         group.MapPost("/", CreateCaseAsync);
         group.MapGet("/", ListCasesAsync);
@@ -29,301 +31,124 @@ public static class CaseEndpoints
     }
 
     public record CreateCaseRequest(string Title, string Description, string CaseNumber, Guid ClientId, Guid AssignedLawyerId, DateTime? Deadline);
-    public record AddNoteRequest(string EventDescription);
 
-    public record CaseTimelineResponse(
-        Guid Id,
-        Guid CaseId,
-        string EventDescription,
-        string CreatedBy,
-        DateTime CreatedAt);
-
-    public record CaseResponse(
-        Guid Id,
-        Guid TenantId,
-        string Title,
-        string Description,
-        string CaseNumber,
-        Guid ClientId,
-        Guid AssignedLawyerId,
-        string Status,
-        DateTime StartDate,
-        DateTime? Deadline,
-        IReadOnlyList<CaseTimelineResponse> TimelineEntries);
-
-    private static async Task<IResult> CreateCaseAsync(
+    internal static async Task<IResult> CreateCaseAsync(
         CreateCaseRequest request,
+        UserContext user,
         HttpContext httpContext,
         CaseDbContext dbContext,
-        IEventBus eventBus)
+        IEventBus eventBus,
+        IAuditPublisher audit)
     {
-        if (TryGetUserContextOrError(httpContext, out var userId, out var tenantId) is { } authError)
-        {
-            return authError;
-        }
-
-        if (string.IsNullOrWhiteSpace(request.Title)
-            || string.IsNullOrWhiteSpace(request.Description)
-            || string.IsNullOrWhiteSpace(request.CaseNumber)
-            || request.ClientId == Guid.Empty
-            || request.AssignedLawyerId == Guid.Empty)
-        {
-            return Results.BadRequest(new { Message = "Title, Description, CaseNumber, ClientId, and AssignedLawyerId are required." });
-        }
-
-        var title = request.Title.Trim();
-        var description = request.Description.Trim();
-        var caseNumber = request.CaseNumber.Trim();
-
-        var exists = await dbContext.Cases.AnyAsync(c => c.CaseNumber == caseNumber && c.TenantId == tenantId);
+        var exists = await dbContext.Cases.AnyAsync(c => c.CaseNumber == request.CaseNumber && c.TenantId == user.TenantId);
         if (exists)
         {
-            return Results.Conflict(new { Message = $"Case number {caseNumber} is already in use." });
+            return Results.BadRequest(new { Message = $"Case number {request.CaseNumber} is already in use." });
         }
-
-        DateTime? normalizedDeadline = request.Deadline.HasValue
-            ? request.Deadline.Value.Kind == DateTimeKind.Unspecified
-                ? DateTime.SpecifyKind(request.Deadline.Value, DateTimeKind.Utc)
-                : request.Deadline.Value.ToUniversalTime()
-            : null;
 
         var kase = new Case(
             Guid.NewGuid(),
-            tenantId,
-            title,
-            description,
-            caseNumber,
+            user.TenantId,
+            request.Title,
+            request.Description,
+            request.CaseNumber,
             request.ClientId,
             request.AssignedLawyerId,
-            normalizedDeadline
+            request.Deadline
         );
 
         var timeline = new CaseTimeline(
             Guid.NewGuid(),
             kase.Id,
             eventDescription: "Case created and initialized.",
-            createdBy: userId.ToString()
+            createdBy: user.UserId.ToString()
         );
 
         kase.TimelineEntries.Add(timeline);
 
         dbContext.Cases.Add(kase);
-        try
+
+        // Events go to the outbox and are written by the same SaveChanges as the case, so either all of them commit or none do.
+        await eventBus.PublishAsync(new CaseCreatedIntegrationEvent
         {
-            await dbContext.SaveChangesAsync();
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
-        {
-            return Results.Conflict(new { Message = $"Case number {caseNumber} is already in use." });
-        }
+            CaseId = kase.Id,
+            TenantId = user.TenantId,
+            Title = kase.Title,
+            Description = kase.Description,
+            CaseNumber = kase.CaseNumber
+        });
+        await audit.PublishAsync(httpContext, AuditEntry.By(user,
+            entityType: "Case", entityId: kase.Id.ToString(), action: "Create",
+            newValues: $"Title: {kase.Title}, CaseNumber: {kase.CaseNumber}"));
 
-        await PublishAuditLogAsync(
-            eventBus,
-            httpContext,
-            tenantId,
-            userId,
-            entityType: "Case",
-            entityId: kase.Id.ToString(),
-            action: "Create",
-            newValues: $"Title: {kase.Title}, CaseNumber: {kase.CaseNumber}");
-
-        return Results.Created($"/api/v1/cases/{kase.Id}", ToCaseResponse(kase));
-    }
-
-    private static async Task<IResult> ListCasesAsync(
-        HttpContext httpContext,
-        CaseDbContext dbContext)
-    {
-        if (TryGetUserContextOrError(httpContext, out _, out var tenantId) is { } authError)
-        {
-            return authError;
-        }
-
-        var cases = await dbContext.Cases
-            .AsNoTracking()
-            .Where(c => c.TenantId == tenantId)
-            .OrderByDescending(c => c.StartDate)
-            .Select(c => new CaseResponse(
-                c.Id,
-                c.TenantId,
-                c.Title,
-                c.Description,
-                c.CaseNumber,
-                c.ClientId,
-                c.AssignedLawyerId,
-                c.Status,
-                c.StartDate,
-                c.Deadline,
-                c.TimelineEntries
-                    .OrderBy(t => t.CreatedAt)
-                    .Select(t => new CaseTimelineResponse(
-                        t.Id,
-                        t.CaseId,
-                        t.EventDescription,
-                        t.CreatedBy,
-                        t.CreatedAt))
-                    .ToList()))
-            .ToListAsync();
-
-        return Results.Ok(cases);
-    }
-
-    private static async Task<IResult> GetCaseDetailsAsync(
-        Guid id,
-        HttpContext httpContext,
-        CaseDbContext dbContext)
-    {
-        if (TryGetUserContextOrError(httpContext, out _, out var tenantId) is { } authError)
-        {
-            return authError;
-        }
-
-        var kase = await dbContext.Cases
-            .AsNoTracking()
-            .Where(c => c.Id == id && c.TenantId == tenantId)
-            .Select(c => new CaseResponse(
-                c.Id,
-                c.TenantId,
-                c.Title,
-                c.Description,
-                c.CaseNumber,
-                c.ClientId,
-                c.AssignedLawyerId,
-                c.Status,
-                c.StartDate,
-                c.Deadline,
-                c.TimelineEntries
-                    .OrderBy(t => t.CreatedAt)
-                    .Select(t => new CaseTimelineResponse(
-                        t.Id,
-                        t.CaseId,
-                        t.EventDescription,
-                        t.CreatedBy,
-                        t.CreatedAt))
-                    .ToList()))
-            .FirstOrDefaultAsync();
-
-        if (kase == null)
-        {
-            return Results.NotFound();
-        }
-
-        return Results.Ok(kase);
-    }
-
-    private static async Task<IResult> AddTimelineNoteAsync(
-        Guid id,
-        AddNoteRequest request,
-        HttpContext httpContext,
-        CaseDbContext dbContext,
-        IEventBus eventBus)
-    {
-        if (TryGetUserContextOrError(httpContext, out var userId, out var tenantId) is { } authError)
-        {
-            return authError;
-        }
-
-        if (string.IsNullOrWhiteSpace(request.EventDescription))
-        {
-            return Results.BadRequest(new { Message = "EventDescription is required." });
-        }
-
-        var kase = await dbContext.Cases
-            .FirstOrDefaultAsync(c => c.Id == id && c.TenantId == tenantId);
-
-        if (kase == null)
-        {
-            return Results.NotFound();
-        }
-
-        var eventDescription = request.EventDescription.Trim();
-        var timeline = new CaseTimeline(
-            Guid.NewGuid(),
-            kase.Id,
-            eventDescription: eventDescription,
-            createdBy: userId.ToString()
-        );
-
-        dbContext.CaseTimelines.Add(timeline);
         await dbContext.SaveChangesAsync();
 
-        await PublishAuditLogAsync(
-            eventBus,
-            httpContext,
-            tenantId,
-            userId,
-            entityType: "CaseTimeline",
-            entityId: timeline.Id.ToString(),
-            action: "AddNote",
-            newValues: $"CaseId: {id}, Note: {eventDescription}");
-
-        return Results.Ok(ToTimelineResponse(timeline));
+        return Results.Created($"/api/v1/cases/{kase.Id}", CaseDetailResponse.From(kase));
     }
 
-    private static IResult? TryGetUserContextOrError(HttpContext httpContext, out Guid userId, out Guid tenantId)
+    internal static async Task<IResult> ListCasesAsync(
+        UserContext user,
+        CaseDbContext dbContext)
     {
-        if (httpContext.TryGetUserContext(out userId, out tenantId))
+        var cases = await dbContext.Cases
+            .AsNoTracking()
+            .Where(c => c.TenantId == user.TenantId)
+            .OrderByDescending(c => c.StartDate)
+            .ToListAsync();
+
+        return Results.Ok(cases.Select(CaseSummaryResponse.From));
+    }
+
+    internal static async Task<IResult> GetCaseDetailsAsync(
+        Guid id,
+        UserContext user,
+        CaseDbContext dbContext)
+    {
+        var kase = await dbContext.Cases
+            .AsNoTracking()
+            .Include(c => c.TimelineEntries)
+            .FirstOrDefaultAsync(c => c.Id == id && c.TenantId == user.TenantId);
+
+        if (kase == null)
         {
-            return null;
+            return Results.NotFound();
         }
 
-        return httpContext.TryGetUserId(out _) ? Results.Forbid() : Results.Unauthorized();
+        return Results.Ok(CaseDetailResponse.From(kase));
     }
 
-    private static CaseResponse ToCaseResponse(Case kase)
-    {
-        return new CaseResponse(
-            kase.Id,
-            kase.TenantId,
-            kase.Title,
-            kase.Description,
-            kase.CaseNumber,
-            kase.ClientId,
-            kase.AssignedLawyerId,
-            kase.Status,
-            kase.StartDate,
-            kase.Deadline,
-            kase.TimelineEntries
-                .OrderBy(t => t.CreatedAt)
-                .Select(ToTimelineResponse)
-                .ToList());
-    }
+    public record AddNoteRequest(string EventDescription);
 
-    private static CaseTimelineResponse ToTimelineResponse(CaseTimeline timeline)
-    {
-        return new CaseTimelineResponse(
-            timeline.Id,
-            timeline.CaseId,
-            timeline.EventDescription,
-            timeline.CreatedBy,
-            timeline.CreatedAt);
-    }
-
-    private static Task PublishAuditLogAsync(
-        IEventBus eventBus,
+    internal static async Task<IResult> AddTimelineNoteAsync(
+        Guid id,
+        AddNoteRequest request,
+        UserContext user,
         HttpContext httpContext,
-        Guid tenantId,
-        Guid userId,
-        string entityType,
-        string entityId,
-        string action,
-        string newValues)
+        CaseDbContext dbContext,
+        IAuditPublisher audit)
     {
-        return eventBus.PublishAsync(new AuditLogCreatedIntegrationEvent
+        var caseExists = await dbContext.Cases.AnyAsync(c => c.Id == id && c.TenantId == user.TenantId);
+        if (!caseExists)
         {
-            TenantId = tenantId,
-            UserId = userId,
-            ServiceName = "CaseService",
-            EntityType = entityType,
-            EntityId = entityId,
-            Action = action,
-            OldValues = string.Empty,
-            NewValues = newValues,
-            IPAddress = httpContext.GetClientIpAddress(),
-            UserAgent = httpContext.Request.Headers["User-Agent"].ToString() ?? "Unknown",
-            CorrelationId = httpContext.TraceIdentifier,
-            TraceId = httpContext.TraceIdentifier,
-            Outcome = "Success"
-        });
+            return Results.NotFound();
+        }
+
+        var timeline = new CaseTimeline(
+            Guid.NewGuid(),
+            id,
+            eventDescription: request.EventDescription,
+            createdBy: user.UserId.ToString()
+        );
+
+        // Added through its own DbSet so the insert does not depend on loading and mutating the parent's collection.
+        dbContext.CaseTimelines.Add(timeline);
+
+        await audit.PublishAsync(httpContext, AuditEntry.By(user,
+            entityType: "CaseTimeline", entityId: timeline.Id.ToString(), action: "AddNote",
+            newValues: $"CaseId: {id}, Note: {request.EventDescription}"));
+
+        await dbContext.SaveChangesAsync();
+
+        return Results.Ok(TimelineEntryResponse.From(timeline));
     }
 }

@@ -1,3 +1,4 @@
+using EventBus;
 using Microsoft.EntityFrameworkCore;
 using OrganizationService.Domain;
 
@@ -14,6 +15,9 @@ public class OrganizationDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+
+        // Outbox/inbox tables for reliable messaging (see EventBus.Extensions.AddEventBus<TDbContext>).
+        modelBuilder.AddEventBusOutbox();
 
         modelBuilder.Entity<Organization>(entity =>
         {

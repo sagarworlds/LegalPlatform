@@ -1,3 +1,4 @@
+using EventBus;
 using Microsoft.EntityFrameworkCore;
 using DocumentService.Domain;
 
@@ -16,29 +17,32 @@ public class DocumentDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
+        // Outbox/inbox tables for reliable messaging (see EventBus.Extensions.AddEventBus<TDbContext>).
+        modelBuilder.AddEventBusOutbox();
+
         modelBuilder.Entity<Document>(entity =>
         {
             entity.HasKey(x => x.Id);
+            // Ids are assigned by the domain constructors. Without ValueGeneratedNever, EF treats a child that has a
+            // pre-assigned GUID and is added to an already-tracked parent as an existing row and issues an UPDATE
+            // (DbUpdateConcurrencyException) instead of an INSERT.
+            entity.Property(x => x.Id).ValueGeneratedNever();
             entity.ToTable("Documents");
-            entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
+            entity.HasIndex(x => x.TenantId);
 
-            entity.HasOne(x => x.CurrentVersion)
-                .WithMany()
-                .HasForeignKey(x => x.CurrentVersionId)
-                .OnDelete(DeleteBehavior.Restrict);
+            // Computed from Versions; see Document.CurrentVersion for why it is not a foreign key.
+            entity.Ignore(x => x.CurrentVersion);
         });
 
         modelBuilder.Entity<DocumentVersion>(entity =>
         {
             entity.HasKey(x => x.VersionId);
+            entity.Property(x => x.VersionId).ValueGeneratedNever();
             entity.ToTable("DocumentVersions");
 
-            entity.HasIndex(x => new { x.DocumentId, x.VersionNumber })
-                .IsUnique();
-
-            entity.HasIndex(x => x.DocumentId)
-                .IsUnique()
-                .HasFilter("\"IsCurrent\" = true");
+            // Two concurrent uploads that both compute the same next number: the second save fails instead of
+            // silently creating a duplicate version number.
+            entity.HasIndex(x => new { x.DocumentId, x.VersionNumber }).IsUnique();
 
             entity.HasOne(x => x.Document)
                 .WithMany(x => x.Versions)

@@ -1,6 +1,5 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
@@ -24,13 +23,11 @@ public static class Extensions
         builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
         builder.Services.AddProblemDetails();
 
-        // Fail-Fast Startup Configuration Validation. Services that actually issue or validate
-        // tokens call GetRequiredJwtSecret, which additionally rejects a missing key; the Gateway
-        // only proxies, so it is allowed to run without one.
+        // Fail-Fast Startup Configuration Validation
         var jwtSecret = builder.Configuration["JwtSettings:Secret"];
-        if (jwtSecret != null && jwtSecret.Length < MinimumJwtSecretLength)
+        if (jwtSecret != null && jwtSecret.Length < 32)
         {
-            throw new InvalidOperationException($"The configured JwtSettings:Secret is too weak. It must be at least {MinimumJwtSecretLength} characters long to satisfy security requirements (current length: {jwtSecret.Length}).");
+            throw new InvalidOperationException($"The configured JwtSettings:Secret is too weak. It must be at least 32 characters long to satisfy security requirements (current length: {jwtSecret.Length}).");
         }
 
         builder.Services.ConfigureHttpClientDefaults(http =>
@@ -40,32 +37,6 @@ public static class Extensions
         });
 
         return builder;
-    }
-
-    private const int MinimumJwtSecretLength = 32;
-
-    /// <summary>
-    /// Reads the shared JWT signing key, throwing when it is absent or too weak. Deliberately has
-    /// no default: falling back to a literal would let a misconfigured deployment sign tokens with
-    /// a key that is public in source control.
-    /// </summary>
-    public static string GetRequiredJwtSecret(this IConfiguration configuration)
-    {
-        var secret = configuration["JwtSettings:Secret"];
-
-        if (string.IsNullOrWhiteSpace(secret))
-        {
-            throw new InvalidOperationException(
-                "JwtSettings:Secret is not configured. Set the JwtSettings__Secret environment variable.");
-        }
-
-        if (secret.Length < MinimumJwtSecretLength)
-        {
-            throw new InvalidOperationException(
-                $"JwtSettings:Secret must be at least {MinimumJwtSecretLength} characters long (current length: {secret.Length}).");
-        }
-
-        return secret;
     }
 
     public static IHostApplicationBuilder ConfigureOpenTelemetry(this IHostApplicationBuilder builder)

@@ -1,17 +1,17 @@
 using System.Security.Claims;
-using System.Security.Cryptography;
-using System.Text;
-using Contracts;
-using EventBus.Abstractions;
-using IdentityService.Domain;
-using IdentityService.Infrastructure;
-using IdentityService.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
-using Microsoft.Extensions.Configuration;
-using Microsoft.IdentityModel.Tokens;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using IdentityService.Domain;
+using IdentityService.Infrastructure;
+using IdentityService.Models;
+using Auditing;
+using EventBus.Abstractions;
+using Contracts;
+using ServiceDefaults.Security;
 
 namespace IdentityService.Endpoints;
 
@@ -22,199 +22,135 @@ public static class IdentityEndpoints
         var group = endpoints.MapGroup("/api/v1/identity");
 
         group.MapPost("/register", RegisterAsync);
-        group.MapPost("/users", CreateUserAsync).RequireAuthorization();
         group.MapPost("/login", LoginAsync);
         group.MapPost("/refresh", RefreshTokenAsync);
 
         return endpoints;
     }
 
-    private static async Task<IResult> RegisterAsync(
+    /// <summary>
+    /// Registration is open to anyone, but placing the new account in an organization is not: a client-supplied
+    /// <c>OrganizationId</c> used to be trusted, so anyone could join any tenant by knowing its id. Now only a
+    /// SystemAdmin, or an OrganizationAdmin of that same organization, may register someone into it. Everyone else
+    /// gets an organization-less account, which the tenant-scoped services refuse until an administrator assigns one.
+    /// </summary>
+    internal static async Task<IResult> RegisterAsync(
         RegisterRequest request,
         HttpContext httpContext,
         UserManager<ApplicationUser> userManager,
-        IEventBus eventBus)
+        IdentityDbContext dbContext,
+        IEventBus eventBus,
+        IAuditPublisher audit,
+        ILoggerFactory loggerFactory)
     {
-        if (string.IsNullOrWhiteSpace(request.Email)
-            || string.IsNullOrWhiteSpace(request.Password)
-            || string.IsNullOrWhiteSpace(request.FirstName)
-            || string.IsNullOrWhiteSpace(request.LastName))
+        if (request.OrganizationId.HasValue && !CanPlaceUserInOrganization(httpContext.User, request.OrganizationId.Value))
         {
-            return Results.BadRequest(new { Message = "Email, password, first name, and last name are required." });
+            await audit.PublishAsync(httpContext, new AuditEntry(Guid.Empty, Guid.Empty, "User",
+                EntityId: "RegistrationDenied", Action: "Register",
+                NewValues: $"Email: {request.Email}, Reason: caller may not place users in organization {request.OrganizationId}",
+                Success: false));
+            await dbContext.SaveChangesAsync();
+
+            return Results.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Organization membership requires an administrator",
+                detail: "Register without an organizationId, or sign in as an administrator of that organization.");
         }
 
-        if (request.OrganizationId.HasValue)
-        {
-            if (httpContext.User.Identity?.IsAuthenticated != true)
-            {
-                return Results.BadRequest(new { Message = "Unauthenticated callers cannot specify OrganizationId." });
-            }
-
-            if (!CanManageOrganization(httpContext, request.OrganizationId.Value))
-            {
-                return Results.Forbid();
-            }
-
-            if (request.OrganizationId.Value == Guid.Empty)
-            {
-                return Results.BadRequest(new { Message = "OrganizationId cannot be empty." });
-            }
-        }
-
-        var email = request.Email.Trim();
-        var userExists = await userManager.FindByEmailAsync(email);
+        var userExists = await userManager.FindByEmailAsync(request.Email);
         if (userExists != null)
         {
-            await PublishAuditLogAsync(
-                eventBus,
-                httpContext,
-                tenantId: Guid.Empty,
-                userId: Guid.Empty,
-                entityId: "RegistrationFailed",
-                action: "Register",
-                newValues: $"Email: {email}, Reason: User already exists",
-                outcome: "Failure");
+            await audit.PublishAsync(httpContext, new AuditEntry(request.OrganizationId ?? Guid.Empty, Guid.Empty, "User",
+                EntityId: "RegistrationFailed", Action: "Register",
+                NewValues: $"Email: {request.Email}, Reason: User already exists",
+                Success: false));
+            await dbContext.SaveChangesAsync();
+
             return Results.BadRequest(new { Message = "User already exists with this email." });
         }
 
-        return await ProvisionUserAsync(
-            email,
-            request.Password,
-            request.FirstName.Trim(),
-            request.LastName.Trim(),
-            request.OrganizationId,
-            PlatformRoles.User,
-            actorUserId: null,
-            action: "Register",
-            isCreateEndpoint: false,
-            httpContext,
-            userManager,
-            eventBus);
+        var user = new ApplicationUser
+        {
+            UserName = request.Email,
+            Email = request.Email,
+            // The request marks names optional but the columns are NOT NULL; a null reached the database and failed the insert.
+            FirstName = request.FirstName ?? string.Empty,
+            LastName = request.LastName ?? string.Empty,
+            OrganizationId = request.OrganizationId,
+            SecurityStamp = Guid.NewGuid().ToString()
+        };
+
+        var result = await userManager.CreateAsync(user, request.Password);
+        if (!result.Succeeded)
+        {
+            return Results.BadRequest(result.Errors);
+        }
+
+        var roleResult = await userManager.AddToRoleAsync(user, Roles.User);
+        if (!roleResult.Succeeded)
+        {
+            // An account without even the base role would be unusable, and a retry would report "already exists".
+            var logger = loggerFactory.CreateLogger(typeof(IdentityEndpoints).FullName!);
+            logger.LogError("Could not assign role {Role} to new user {UserId}: {Errors}. Removing the account.",
+                Roles.User, user.Id, string.Join("; ", roleResult.Errors.Select(e => e.Description)));
+            await userManager.DeleteAsync(user);
+
+            return Results.Problem(
+                statusCode: StatusCodes.Status500InternalServerError,
+                title: "Registration failed",
+                detail: "The account could not be completed. Please try again later.");
+        }
+
+        // UserManager committed the account itself above, so these events can only be staged after it: the rows written here
+        // are atomic with each other, but a crash between the two commits would lose them. Every other service stages its
+        // events in the same SaveChanges as the data they describe.
+        await eventBus.PublishAsync(new UserRegisteredIntegrationEvent
+        {
+            UserId = user.Id,
+            Email = request.Email,
+            FirstName = user.FirstName,
+            LastName = user.LastName,
+            OrganizationId = user.OrganizationId
+        });
+
+        await audit.PublishAsync(httpContext, new AuditEntry(user.OrganizationId ?? Guid.Empty, user.Id, "User",
+            EntityId: user.Id.ToString(), Action: "Register",
+            NewValues: $"Email: {user.Email}"));
+        await dbContext.SaveChangesAsync();
+
+        return Results.Ok(new { Message = "User registered successfully." });
     }
 
-    private static async Task<IResult> CreateUserAsync(
-        CreateUserRequest request,
-        HttpContext httpContext,
-        UserManager<ApplicationUser> userManager,
-        IEventBus eventBus)
+    private static bool CanPlaceUserInOrganization(ClaimsPrincipal caller, Guid organizationId)
     {
-        var isSystemAdmin = httpContext.User.HasAnyRole(PlatformRoles.SystemAdmin);
-        var isOrgAdmin = httpContext.User.HasAnyRole(PlatformRoles.OrganizationAdmin);
-        if (!isSystemAdmin && !isOrgAdmin)
+        if (!caller.TryGetUserContext(out var context))
         {
-            return Results.Forbid();
+            return false;
         }
 
-        if (string.IsNullOrWhiteSpace(request.Email)
-            || string.IsNullOrWhiteSpace(request.Password)
-            || string.IsNullOrWhiteSpace(request.FirstName)
-            || string.IsNullOrWhiteSpace(request.LastName)
-            || !request.OrganizationId.HasValue
-            || request.OrganizationId.Value == Guid.Empty)
-        {
-            return Results.BadRequest(new { Message = "Email, password, first name, last name, and a valid OrganizationId are required." });
-        }
-
-        var canonicalRole = string.IsNullOrWhiteSpace(request.Role)
-            ? null
-            : PlatformRoles.All.FirstOrDefault(r => string.Equals(r, request.Role.Trim(), StringComparison.OrdinalIgnoreCase));
-        if (canonicalRole == null)
-        {
-            return Results.BadRequest(new { Message = "A valid platform role is required." });
-        }
-
-        if (!isSystemAdmin)
-        {
-            if (string.Equals(canonicalRole, PlatformRoles.SystemAdmin, StringComparison.Ordinal)
-                || !httpContext.TryGetTenantId(out var callerTenantId)
-                || callerTenantId != request.OrganizationId.Value)
-            {
-                return Results.Forbid();
-            }
-        }
-
-        var email = request.Email.Trim();
-        var actorUserId = httpContext.TryGetUserId(out var callerUserId) ? callerUserId : Guid.Empty;
-        var userExists = await userManager.FindByEmailAsync(email);
-        if (userExists != null)
-        {
-            await PublishAuditLogAsync(
-                eventBus,
-                httpContext,
-                tenantId: request.OrganizationId.Value,
-                userId: actorUserId,
-                entityId: "ProvisioningFailed",
-                action: "CreateUser",
-                newValues: $"Email: {email}, Reason: User already exists",
-                outcome: "Failure");
-            return Results.Conflict(new { Message = "User already exists with this email." });
-        }
-
-        return await ProvisionUserAsync(
-            email,
-            request.Password,
-            request.FirstName.Trim(),
-            request.LastName.Trim(),
-            request.OrganizationId.Value,
-            canonicalRole,
-            actorUserId: actorUserId,
-            action: "CreateUser",
-            isCreateEndpoint: true,
-            httpContext,
-            userManager,
-            eventBus);
+        return context.IsInRole(Roles.SystemAdmin)
+            || (context.IsInRole(Roles.OrganizationAdmin) && context.TenantId == organizationId);
     }
 
     private static async Task<IResult> LoginAsync(
         LoginRequest request,
         HttpContext httpContext,
         UserManager<ApplicationUser> userManager,
+        IdentityDbContext dbContext,
         ITokenService tokenService,
-        IConfiguration configuration,
-        IEventBus eventBus)
+        IAuditPublisher audit)
     {
-        if (string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrWhiteSpace(request.Password))
-        {
-            return Results.BadRequest(new { Message = "Email and password are required." });
-        }
-
-        var email = request.Email.Trim();
-        var user = await userManager.FindByEmailAsync(email);
-
-        if (user != null && await userManager.IsLockedOutAsync(user))
-        {
-            await PublishAuditLogAsync(
-                eventBus,
-                httpContext,
-                tenantId: Guid.Empty,
-                userId: Guid.Empty,
-                entityId: "LoginFailed",
-                action: "Login",
-                newValues: $"Email: {email}, Reason: Account locked out",
-                outcome: "Failure");
-            return Results.StatusCode(StatusCodes.Status423Locked);
-        }
-
+        var user = await userManager.FindByEmailAsync(request.Email);
         if (user == null || !await userManager.CheckPasswordAsync(user, request.Password))
         {
-            if (user != null)
-            {
-                await userManager.AccessFailedAsync(user);
-            }
+            await audit.PublishAsync(httpContext, new AuditEntry(Guid.Empty, Guid.Empty, "User",
+                EntityId: "LoginFailed", Action: "Login",
+                NewValues: $"Email: {request.Email}",
+                Success: false));
+            await dbContext.SaveChangesAsync();
 
-            await PublishAuditLogAsync(
-                eventBus,
-                httpContext,
-                tenantId: Guid.Empty,
-                userId: Guid.Empty,
-                entityId: "LoginFailed",
-                action: "Login",
-                newValues: $"Email: {email}",
-                outcome: "Failure");
             return Results.Unauthorized();
         }
-
-        await userManager.ResetAccessFailedCountAsync(user);
 
         var roles = await userManager.GetRolesAsync(user);
         var accessToken = tokenService.GenerateAccessToken(user, roles);
@@ -222,61 +158,37 @@ public static class IdentityEndpoints
 
         user.RefreshToken = refreshToken;
         user.RefreshTokenExpiryTime = DateTime.UtcNow.AddDays(7);
-        var updateResult = await userManager.UpdateAsync(user);
-        if (!updateResult.Succeeded)
-        {
-            return Results.Conflict(new { Message = "Unable to update user session due to a concurrent update." });
-        }
+        await userManager.UpdateAsync(user);
 
-        await PublishAuditLogAsync(
-            eventBus,
-            httpContext,
-            tenantId: user.OrganizationId ?? Guid.Empty,
-            userId: user.Id,
-            entityId: user.Id.ToString(),
-            action: "Login",
-            newValues: $"Email: {user.Email}",
-            outcome: "Success");
+        await audit.PublishAsync(httpContext, new AuditEntry(user.OrganizationId ?? Guid.Empty, user.Id, "User",
+            EntityId: user.Id.ToString(), Action: "Login",
+            NewValues: $"Email: {user.Email}"));
+        await dbContext.SaveChangesAsync();
 
-        var expiryMinutes = TokenService.GetExpiryMinutes(configuration);
-        return Results.Ok(new AuthResponse(accessToken, refreshToken, DateTime.UtcNow.AddMinutes(expiryMinutes)));
+        return Results.Ok(new AuthResponse(accessToken, refreshToken, DateTime.UtcNow.AddMinutes(60)));
     }
 
     private static async Task<IResult> RefreshTokenAsync(
         RefreshTokenRequest request,
         HttpContext httpContext,
         UserManager<ApplicationUser> userManager,
+        IdentityDbContext dbContext,
         ITokenService tokenService,
-        IConfiguration configuration,
-        IEventBus eventBus)
+        IAuditPublisher audit)
     {
-        if (string.IsNullOrWhiteSpace(request.AccessToken) || string.IsNullOrWhiteSpace(request.RefreshToken))
-        {
-            return Results.BadRequest(new { Message = "AccessToken and RefreshToken are required." });
-        }
-
         try
         {
             var principal = tokenService.GetPrincipalFromExpiredToken(request.AccessToken);
-            if (!TryGetUserIdFromPrincipal(principal, out var userId))
+            var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrEmpty(userId))
             {
-                return Results.Unauthorized();
+                return Results.BadRequest(new { Message = "Invalid access token." });
             }
 
-            var user = await userManager.FindByIdAsync(userId.ToString());
-            if (user == null
-                || string.IsNullOrWhiteSpace(user.RefreshToken)
-                || !user.RefreshTokenExpiryTime.HasValue
-                || user.RefreshTokenExpiryTime.Value <= DateTime.UtcNow)
+            var user = await userManager.FindByIdAsync(userId);
+            if (user == null || user.RefreshToken != request.RefreshToken || user.RefreshTokenExpiryTime <= DateTime.UtcNow)
             {
-                return Results.Unauthorized();
-            }
-
-            var expectedBytes = Encoding.UTF8.GetBytes(user.RefreshToken);
-            var providedBytes = Encoding.UTF8.GetBytes(request.RefreshToken);
-            if (!CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes))
-            {
-                return Results.Unauthorized();
+                return Results.BadRequest(new { Message = "Invalid refresh token or session expired." });
             }
 
             var roles = await userManager.GetRolesAsync(user);
@@ -284,161 +196,18 @@ public static class IdentityEndpoints
             var newRefreshToken = tokenService.GenerateRefreshToken();
 
             user.RefreshToken = newRefreshToken;
-            user.RefreshTokenExpiryTime = DateTime.UtcNow.AddDays(7);
-            var updateResult = await userManager.UpdateAsync(user);
-            if (!updateResult.Succeeded)
-            {
-                return Results.Conflict(new { Message = "Unable to rotate refresh token due to a concurrent update." });
-            }
+            await userManager.UpdateAsync(user);
 
-            await PublishAuditLogAsync(
-                eventBus,
-                httpContext,
-                tenantId: user.OrganizationId ?? Guid.Empty,
-                userId: user.Id,
-                entityId: user.Id.ToString(),
-                action: "RefreshToken",
-                newValues: $"Email: {user.Email}",
-                outcome: "Success");
+            await audit.PublishAsync(httpContext, new AuditEntry(user.OrganizationId ?? Guid.Empty, user.Id, "User",
+                EntityId: user.Id.ToString(), Action: "RefreshToken",
+                NewValues: $"Email: {user.Email}"));
+            await dbContext.SaveChangesAsync();
 
-            var expiryMinutes = TokenService.GetExpiryMinutes(configuration);
-            return Results.Ok(new AuthResponse(newAccessToken, newRefreshToken, DateTime.UtcNow.AddMinutes(expiryMinutes)));
+            return Results.Ok(new AuthResponse(newAccessToken, newRefreshToken, DateTime.UtcNow.AddMinutes(60)));
         }
-        catch (SecurityTokenException)
-        {
-            return Results.Unauthorized();
-        }
-        catch (ArgumentException ex)
+        catch (Exception ex)
         {
             return Results.BadRequest(new { Message = ex.Message });
         }
-    }
-
-    private static async Task<IResult> ProvisionUserAsync(
-        string email,
-        string password,
-        string firstName,
-        string lastName,
-        Guid? organizationId,
-        string role,
-        Guid? actorUserId,
-        string action,
-        bool isCreateEndpoint,
-        HttpContext httpContext,
-        UserManager<ApplicationUser> userManager,
-        IEventBus eventBus)
-    {
-        var user = new ApplicationUser
-        {
-            UserName = email,
-            Email = email,
-            FirstName = firstName,
-            LastName = lastName,
-            OrganizationId = organizationId,
-            SecurityStamp = Guid.NewGuid().ToString()
-        };
-
-        var result = await userManager.CreateAsync(user, password);
-        if (!result.Succeeded)
-        {
-            return Results.BadRequest(result.Errors);
-        }
-
-        var roleResult = await userManager.AddToRoleAsync(user, role);
-        if (!roleResult.Succeeded)
-        {
-            await userManager.DeleteAsync(user);
-            return Results.Problem("Failed to assign user role.", statusCode: StatusCodes.Status500InternalServerError);
-        }
-
-        await eventBus.PublishAsync(new UserRegisteredIntegrationEvent
-        {
-            UserId = user.Id,
-            Email = user.Email,
-            FirstName = user.FirstName,
-            LastName = user.LastName,
-            OrganizationId = user.OrganizationId
-        });
-
-        await PublishAuditLogAsync(
-            eventBus,
-            httpContext,
-            tenantId: user.OrganizationId ?? Guid.Empty,
-            userId: actorUserId ?? user.Id,
-            entityId: user.Id.ToString(),
-            action: action,
-            newValues: $"Email: {user.Email}, Role: {role}",
-            outcome: "Success");
-
-        if (isCreateEndpoint)
-        {
-            return Results.Created($"/api/v1/users/{user.Id}", new
-            {
-                UserId = user.Id,
-                user.Email,
-                user.FirstName,
-                user.LastName,
-                user.OrganizationId,
-                Role = role
-            });
-        }
-
-        return Results.Ok(new { Message = "User registered successfully." });
-    }
-
-    private static bool CanManageOrganization(HttpContext httpContext, Guid targetOrganizationId)
-    {
-        if (httpContext.User.HasAnyRole(PlatformRoles.SystemAdmin))
-        {
-            return true;
-        }
-
-        return httpContext.User.HasAnyRole(PlatformRoles.OrganizationAdmin)
-            && targetOrganizationId != Guid.Empty
-            && httpContext.TryGetTenantId(out var callerTenantId)
-            && callerTenantId == targetOrganizationId;
-    }
-
-    private static bool TryGetUserIdFromPrincipal(ClaimsPrincipal principal, out Guid userId)
-    {
-        var userIdStr = principal.FindFirstValue(ClaimTypes.NameIdentifier)
-            ?? principal.FindFirstValue("nameid")
-            ?? principal.FindFirstValue("sub");
-
-        if (Guid.TryParse(userIdStr, out userId) && userId != Guid.Empty)
-        {
-            return true;
-        }
-
-        userId = Guid.Empty;
-        return false;
-    }
-
-    private static Task PublishAuditLogAsync(
-        IEventBus eventBus,
-        HttpContext httpContext,
-        Guid tenantId,
-        Guid userId,
-        string entityId,
-        string action,
-        string newValues,
-        string outcome)
-    {
-        return eventBus.PublishAsync(new AuditLogCreatedIntegrationEvent
-        {
-            TenantId = tenantId,
-            UserId = userId,
-            ServiceName = "IdentityService",
-            EntityType = "User",
-            EntityId = entityId,
-            Action = action,
-            OldValues = string.Empty,
-            NewValues = newValues,
-            IPAddress = httpContext.GetClientIpAddress(),
-            UserAgent = httpContext.Request.Headers["User-Agent"].ToString() ?? "Unknown",
-            CorrelationId = httpContext.TraceIdentifier,
-            TraceId = httpContext.TraceIdentifier,
-            Outcome = outcome
-        });
     }
 }

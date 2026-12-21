@@ -1,17 +1,19 @@
+using Persistence;
 using System;
-using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Amazon.S3;
 using DocumentService.Endpoints;
 using DocumentService.Infrastructure;
+using DocumentService.Storage;
 using EventBus;
+using Auditing;
+using ServiceDefaults.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -19,46 +21,22 @@ builder.AddServiceDefaults();
 
 builder.AddNpgsqlDbContext<DocumentDbContext>("document-db");
 
-var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = builder.Configuration.GetRequiredJwtSecret();
+// Validates tokens issued by IdentityService with the shared, fail-fast JwtSettings (no built-in fallback key).
+builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
-builder.Services.AddAuthentication(options =>
-{
-    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-})
-.AddJwtBearer(options =>
-{
-    options.TokenValidationParameters = new TokenValidationParameters
-    {
-        ValidateIssuer = true,
-        ValidateAudience = true,
-        ValidateLifetime = true,
-        ValidateIssuerSigningKey = true,
-        ValidIssuer = jwtSettings["Issuer"] ?? "LegalPlatform.Identity",
-        ValidAudience = jwtSettings["Audience"] ?? "LegalPlatform.Clients",
-        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey))
-    };
-});
-
-builder.Services.AddAuthorization();
-
-// S3-compatible object storage. Credentials come from configuration so the same image can
-// point at MinIO locally or a hosted S3 bucket without a rebuild.
-var storageSettings = builder.Configuration.GetSection("Storage");
-var minioEndpoint = builder.Configuration.GetConnectionString("minio")
-    ?? throw new InvalidOperationException("Missing connection string 'minio' for the object store.");
+// Endpoint and credentials come from configuration and are validated now, so a deployment that forgot them fails to start
+// instead of running with the development container's credentials (see StorageSettings).
+var storage = StorageSettings.FromConfiguration(builder.Configuration);
 var s3Config = new AmazonS3Config
 {
-    ServiceURL = minioEndpoint,
+    ServiceURL = storage.ServiceUrl,
     ForcePathStyle = true
 };
-builder.Services.AddSingleton<IAmazonS3>(new AmazonS3Client(
-    storageSettings["AccessKey"] ?? throw new InvalidOperationException("Missing configuration 'Storage:AccessKey'."),
-    storageSettings["SecretKey"] ?? throw new InvalidOperationException("Missing configuration 'Storage:SecretKey'."),
-    s3Config));
+builder.Services.AddSingleton<IAmazonS3>(new AmazonS3Client(storage.AccessKey, storage.SecretKey, s3Config));
+builder.Services.AddSingleton<IDocumentStorage, S3DocumentStorage>();
 
-builder.Services.AddEventBus(builder.Configuration, "document");
+builder.Services.AddEventBus<DocumentDbContext>("DocumentService", builder.Configuration);
+builder.Services.AddAuditPublisher("DocumentService");
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
@@ -99,12 +77,9 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
-// Apply EF Core migrations in every environment.
-using (var scope = app.Services.CreateScope())
-{
-    var dbContext = scope.ServiceProvider.GetRequiredService<DocumentDbContext>();
-    await dbContext.Database.MigrateAsync();
-}
+// The schema comes from migrations in every environment. EnsureCreated, used before, created nothing outside Development
+// and never changed an existing database.
+await app.Services.MigrateDatabaseAsync<DocumentDbContext>();
 
 app.MapDocumentEndpoints();
 

@@ -1,0 +1,22 @@
+<div class="max-w-md mx-auto my-12 bg-slate-900/80 border border-slate-800 rounded-2xl p-8 shadow-2xl backdrop-blur-md">
+  <div class="text-center mb-8">
+    <h1 class="text-2xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-white to-slate-400">Sign in</h1>
+    <p class="text-slate-400 text-xs mt-1">Use your Legal Platform account.</p>
+  </div>
+
+  <app-error-banner [message]="error()" (dismissed)="error.set('')" />
+
+  <form (ngSubmit)="submit()" class="space-y-4">
+    <div>
+      <label for="email" class="label">Email</label>
+      <input id="email" name="email" type="email" autocomplete="username" class="input" [(ngModel)]="email" />
+    </div>
+    <div>
+      <label for="password" class="label">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" class="input" [(ngModel)]="password" />
+    </div>
+    <button type="submit" [disabled]="loading()" class="w-full py-2.5 bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-600 hover:to-indigo-700 disabled:opacity-50 text-white rounded-lg text-sm font-semibold transition-all">
+      {{ loading() ? 'Signing in...' : 'Sign in' }}
+    </button>
+  </form>
+</div>

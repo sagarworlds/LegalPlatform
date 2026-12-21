@@ -5,7 +5,8 @@
 *.userosscache
 *.sln.docstates
 
-# Build results
+# Build results. (A bracket pair is a character class, so "[Bin]/" would only match a directory named B, i or n:
+# the names below must be written [Bb]in, not [Bin].)
 [Dd]ebug/
 [Dd]ebugPublic/
 [Rr]elease/
@@ -18,6 +19,7 @@ bld/
 [Oo]bj/
 [Ll]og/
 [Ll]ogs/
+TestResults/
 
 # Visual Studio 2015/2017/2019/2022 cache/options directory
 .vs/

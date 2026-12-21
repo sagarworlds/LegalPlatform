@@ -1,17 +1,8 @@
-using Microsoft.AspNetCore.HttpOverrides;
-using Microsoft.AspNetCore.RateLimiting;
-using System.Threading.RateLimiting;
+using Gateway.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
-
-builder.Services.Configure<ForwardedHeadersOptions>(options =>
-{
-    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownIPNetworks.Clear();
-    options.KnownProxies.Clear();
-});
 
 var configuredOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
 var allowedOrigins = configuredOrigins is { Length: > 0 }
@@ -34,37 +25,17 @@ builder.Services.AddCors(options =>
     });
 });
 
-builder.Services.AddRateLimiter(options =>
-{
-    options.AddPolicy("FixedWindowPolicy", httpContext =>
-    {
-        var clientIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-        var isAuthEndpoint = httpContext.Request.Path.StartsWithSegments("/api/v1/identity");
-        var partitionKey = isAuthEndpoint ? $"auth:{clientIp}" : $"api:{clientIp}";
-        var permitLimit = isAuthEndpoint ? 30 : 100;
+builder.Services.AddGatewayRateLimiting();
 
-        return RateLimitPartition.GetFixedWindowLimiter(partitionKey, _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = permitLimit,
-            Window = TimeSpan.FromMinutes(1),
-            QueueLimit = 0,
-            AutoReplenishment = true
-        });
-    });
-
-    options.RejectionStatusCode = 429;
-});
-
-// Cluster destinations are logical service names ("https+http://identityservice"). The service
-// discovery resolver turns them into real addresses from the services__* variables the host
-// injects, so nothing here hardcodes a port.
+// The clusters in appsettings.json name services by their Aspire resource name ("http://identityservice"). YARP does not
+// use the HttpClient service discovery from AddServiceDefaults, so its destinations are resolved explicitly: Aspire passes
+// each service's real address (a dynamic port) in services__{name}__http__0, and without this resolver every route
+// answers 502 because "identityservice" is not a DNS name.
 builder.Services.AddReverseProxy()
     .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"))
     .AddServiceDiscoveryDestinationResolver();
 
 var app = builder.Build();
-
-app.UseForwardedHeaders();
 
 // Register exception handling before CORS/rate-limiting so error responses preserve CORS headers.
 app.UseExceptionHandler();

@@ -1,47 +1,31 @@
-using System;
-using System.Threading.Tasks;
-using Contracts;
-using Elastic.Clients.Elasticsearch;
 using MassTransit;
+using Contracts;
 using SearchService.Domain;
-using SearchService.Infrastructure;
+using SearchService.Indexing;
 
 namespace SearchService.Consumers;
 
 public class WorkflowCompletedConsumer : IConsumer<WorkflowCompletedIntegrationEvent>
 {
-    private readonly ElasticsearchClient _esClient;
-    private readonly ISearchIndexInitializer _indexInitializer;
+    private readonly ISearchIndex _index;
 
-    public WorkflowCompletedConsumer(ElasticsearchClient esClient, ISearchIndexInitializer indexInitializer)
+    public WorkflowCompletedConsumer(ISearchIndex index)
     {
-        _esClient = esClient;
-        _indexInitializer = indexInitializer;
+        _index = index;
     }
 
     public async Task Consume(ConsumeContext<WorkflowCompletedIntegrationEvent> context)
     {
         var @event = context.Message;
 
-        await _indexInitializer.EnsureIndexAsync(context.CancellationToken);
-
         var item = new SearchItem(
             id: @event.WorkflowInstanceId.ToString(),
             tenantId: @event.TenantId,
             title: $"Workflow Completed: {@event.Title}",
             description: $"Workflow instance for {@event.EntityType} {@event.EntityId} completed with status {@event.Status}.",
-            type: "Workflow"
+            type: SearchItemTypes.Workflow
         );
 
-        var response = await _esClient.IndexAsync(
-            item,
-            idx => idx.Index(SearchIndexInitializer.IndexName),
-            context.CancellationToken);
-
-        if (!response.IsValidResponse)
-        {
-            var reason = response.ElasticsearchServerError?.Error?.Reason ?? response.DebugInformation;
-            throw new InvalidOperationException($"Failed to index completed workflow '{item.Id}': {reason}");
-        }
+        await _index.IndexAsync(item, context.CancellationToken);
     }
 }

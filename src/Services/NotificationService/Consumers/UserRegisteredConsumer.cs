@@ -1,7 +1,7 @@
 using System;
 using System.Threading.Tasks;
-using Contracts;
 using MassTransit;
+using Contracts;
 using NotificationService.Domain;
 using NotificationService.Providers;
 
@@ -27,11 +27,9 @@ public class UserRegisteredConsumer : IConsumer<UserRegisteredIntegrationEvent>
             channel: "Email",
             subject: "Welcome to Legal Platform!",
             message: $"Hello {@event.FirstName},\n\nYour account has been successfully created. Welcome aboard!",
-            priority: "Normal",
-            recipientEmail: @event.Email,
-            sourceEventId: context.MessageId ?? @event.Id
+            priority: "Normal"
         );
 
-        await _dispatcher.DispatchAsync(welcomeEmail, context.CancellationToken);
+        await _dispatcher.DispatchAsync(welcomeEmail);
     }
 }

@@ -1,9 +1,11 @@
-using Contracts;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
 using UserService.Domain;
 using UserService.Infrastructure;
+using UserService.Models;
+using ServiceDefaults.Security;
 
 namespace UserService.Endpoints;
 
@@ -11,7 +13,9 @@ public static class UserEndpoints
 {
     public static IEndpointRouteBuilder MapUserEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var group = endpoints.MapGroup("/api/v1/users").RequireAuthorization();
+        // These endpoints were anonymous: anyone could read, and overwrite, any user's profile by id.
+        // Users without an organization must still reach their own profile, so the tenant claim is not required here.
+        var group = endpoints.MapGroup("/api/v1/users").RequireAuthorization(Policies.AuthenticatedUser);
 
         group.MapGet("/{id:guid}", GetProfileAsync);
         group.MapPut("/{id:guid}", UpdateProfileAsync);
@@ -19,11 +23,11 @@ public static class UserEndpoints
         return endpoints;
     }
 
-    private static async Task<IResult> GetProfileAsync(Guid id, HttpContext httpContext, UserDbContext dbContext)
+    internal static async Task<IResult> GetProfileAsync(Guid id, UserContext user, UserDbContext dbContext)
     {
-        if (!httpContext.TryGetUserId(out var callerUserId))
+        if (!MayTouchProfile(user, id))
         {
-            return Results.Unauthorized();
+            return Forbidden();
         }
 
         var profile = await dbContext.UserProfiles.FindAsync(id);
@@ -32,25 +36,21 @@ public static class UserEndpoints
             return Results.NotFound();
         }
 
-        if (!CanAccessProfile(httpContext, callerUserId, id, profile))
+        if (!CanAccess(user, profile))
         {
-            return Results.Forbid();
+            return Forbidden();
         }
 
-        return Results.Ok(profile);
+        return Results.Ok(UserProfileResponse.From(profile));
     }
 
     public record UpdateProfileRequest(string FirstName, string LastName, string? PhoneNumber, string? AvatarUrl);
 
-    private static async Task<IResult> UpdateProfileAsync(
-        Guid id,
-        UpdateProfileRequest request,
-        HttpContext httpContext,
-        UserDbContext dbContext)
+    internal static async Task<IResult> UpdateProfileAsync(Guid id, UpdateProfileRequest request, UserContext user, UserDbContext dbContext)
     {
-        if (!httpContext.TryGetUserId(out var callerUserId))
+        if (!MayTouchProfile(user, id))
         {
-            return Results.Unauthorized();
+            return Forbidden();
         }
 
         var profile = await dbContext.UserProfiles.FindAsync(id);
@@ -59,48 +59,37 @@ public static class UserEndpoints
             return Results.NotFound();
         }
 
-        if (!CanAccessProfile(httpContext, callerUserId, id, profile))
+        if (!CanAccess(user, profile))
         {
-            return Results.Forbid();
+            return Forbidden();
         }
 
-        if (string.IsNullOrWhiteSpace(request.FirstName) || string.IsNullOrWhiteSpace(request.LastName))
-        {
-            return Results.BadRequest(new { Message = "FirstName and LastName are required." });
-        }
-
-        string? validatedAvatarUrl = null;
-        if (!string.IsNullOrWhiteSpace(request.AvatarUrl))
-        {
-            var trimmedAvatarUrl = request.AvatarUrl.Trim();
-            if (!Uri.TryCreate(trimmedAvatarUrl, UriKind.Absolute, out var uri)
-                || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-            {
-                return Results.BadRequest(new { Message = "AvatarUrl must be a valid HTTP or HTTPS URL." });
-            }
-
-            validatedAvatarUrl = trimmedAvatarUrl;
-        }
-
-        profile.FirstName = request.FirstName.Trim();
-        profile.LastName = request.LastName.Trim();
-        profile.PhoneNumber = string.IsNullOrWhiteSpace(request.PhoneNumber) ? null : request.PhoneNumber.Trim();
-        profile.AvatarUrl = validatedAvatarUrl;
+        // The columns are NOT NULL; a body that omits a name would otherwise fail at the database.
+        profile.FirstName = request.FirstName ?? string.Empty;
+        profile.LastName = request.LastName ?? string.Empty;
+        profile.PhoneNumber = request.PhoneNumber;
+        profile.AvatarUrl = request.AvatarUrl;
 
         await dbContext.SaveChangesAsync();
 
-        return Results.Ok(profile);
+        return Results.Ok(UserProfileResponse.From(profile));
     }
 
-    private static bool CanAccessProfile(HttpContext httpContext, Guid callerUserId, Guid targetProfileId, UserProfile profile)
-    {
-        if (callerUserId == targetProfileId || httpContext.User.HasAnyRole(PlatformRoles.SystemAdmin))
-        {
-            return true;
-        }
+    /// <summary>
+    /// Cheap check made before the lookup so a caller who could never see the profile cannot probe which ids exist
+    /// (they get 403 whether or not the id is real): only the owner or an administrator gets as far as a 404.
+    /// </summary>
+    private static bool MayTouchProfile(UserContext caller, Guid profileId) =>
+        caller.UserId == profileId || caller.IsInAnyRole(Roles.SystemAdmin, Roles.OrganizationAdmin);
 
-        return httpContext.User.HasAnyRole(PlatformRoles.OrganizationAdmin, PlatformRoles.Admin)
-            && httpContext.TryGetTenantId(out var callerTenantId)
-            && profile.OrganizationId == callerTenantId;
-    }
+    /// <summary>The owner, a SystemAdmin, or an OrganizationAdmin of the profile's own organization.</summary>
+    private static bool CanAccess(UserContext caller, UserProfile profile) =>
+        caller.UserId == profile.Id
+        || caller.IsInRole(Roles.SystemAdmin)
+        || (caller.IsInRole(Roles.OrganizationAdmin) && caller.HasTenant && profile.OrganizationId == caller.TenantId);
+
+    private static IResult Forbidden() => Results.Problem(
+        statusCode: StatusCodes.Status403Forbidden,
+        title: "Not allowed to access this profile",
+        detail: "You can access your own profile; administrators can access profiles in their organization.");
 }

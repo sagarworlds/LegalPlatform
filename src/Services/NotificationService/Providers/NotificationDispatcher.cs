@@ -1,19 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using NotificationService.Domain;
 using NotificationService.Infrastructure;
-using Npgsql;
 
 namespace NotificationService.Providers;
 
 public interface INotificationDispatcher
 {
-    Task DispatchAsync(Notification notification, CancellationToken cancellationToken = default);
+    Task DispatchAsync(Notification notification);
 }
 
 public class NotificationDispatcher : INotificationDispatcher
@@ -32,99 +29,40 @@ public class NotificationDispatcher : INotificationDispatcher
         _logger = logger;
     }
 
-    public async Task DispatchAsync(Notification notification, CancellationToken cancellationToken = default)
+    /// <exception cref="NotificationDeliveryException">
+    /// No provider is registered for the channel, or the provider could not deliver. Nothing is stored in that case: the
+    /// exception makes the message bus retry the whole message (and finally park it in the error queue), and the notification
+    /// is recorded once it has actually been sent. Previously a failed send was recorded as "Failed" and the message
+    /// acknowledged, so the notification was never retried and was effectively lost.
+    /// </exception>
+    public async Task DispatchAsync(Notification notification)
     {
-        _logger.LogInformation(
-            "Routing notification {NotificationId} for User {UserId} via channel {Channel}",
-            notification.Id, notification.UserId, notification.Channel);
+        _logger.LogInformation("Routing notification {NotificationId} for User {UserId} via channel {Channel}", notification.Id, notification.UserId, notification.Channel);
 
-        var (target, reusedExisting) = await AcquireNotificationRecordAsync(notification, cancellationToken);
-        if (target == null)
+        var provider = _providers.FirstOrDefault(p => p.Channel.Equals(notification.Channel, System.StringComparison.OrdinalIgnoreCase));
+        if (provider is null)
         {
-            return;
+            throw new NotificationDeliveryException(notification, $"No provider is registered for channel '{notification.Channel}'.");
         }
 
-        var provider = _providers.FirstOrDefault(p => p.Channel.Equals(target.Channel, StringComparison.OrdinalIgnoreCase));
-        if (provider == null)
+        if (!await provider.SendAsync(notification))
         {
-            _logger.LogWarning("No registered provider found for channel: {Channel}. Marking notification as failed.", target.Channel);
-            target.Status = "Failed";
-            await _dbContext.SaveChangesAsync(cancellationToken);
-            return;
+            throw new NotificationDeliveryException(notification, $"The '{notification.Channel}' provider failed to deliver the notification.");
         }
 
-        try
-        {
-            var success = await provider.SendAsync(target, cancellationToken);
-            target.Status = success ? "Sent" : "Failed";
-            target.SentDate = success ? DateTime.UtcNow : null;
-            await _dbContext.SaveChangesAsync(cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch
-        {
-            if (!reusedExisting)
-            {
-                target.RetryCount++;
-            }
-
-            target.Status = "Failed";
-            await _dbContext.SaveChangesAsync(CancellationToken.None);
-            throw;
-        }
-    }
-
-    private async Task<(Notification? Target, bool ReusedExisting)> AcquireNotificationRecordAsync(
-        Notification notification,
-        CancellationToken cancellationToken)
-    {
-        if (!notification.SourceEventId.HasValue)
-        {
-            _dbContext.Notifications.Add(notification);
-            await _dbContext.SaveChangesAsync(cancellationToken);
-            return (notification, false);
-        }
-
-        var existing = await _dbContext.Notifications.FirstOrDefaultAsync(
-            n => n.SourceEventId == notification.SourceEventId && n.Channel == notification.Channel,
-            cancellationToken);
-
-        if (existing != null)
-        {
-            return PrepareExistingForDispatch(existing);
-        }
+        notification.Status = "Sent";
+        notification.SentDate = DateTime.UtcNow;
 
         _dbContext.Notifications.Add(notification);
-        try
-        {
-            await _dbContext.SaveChangesAsync(cancellationToken);
-            return (notification, false);
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
-        {
-            _dbContext.Entry(notification).State = EntityState.Detached;
-            var raced = await _dbContext.Notifications.FirstOrDefaultAsync(
-                n => n.SourceEventId == notification.SourceEventId && n.Channel == notification.Channel,
-                cancellationToken);
-
-            return raced != null ? PrepareExistingForDispatch(raced) : (null, false);
-        }
+        await _dbContext.SaveChangesAsync();
     }
+}
 
-    private (Notification? Target, bool ReusedExisting) PrepareExistingForDispatch(Notification existing)
+/// <summary>A notification could not be delivered; thrown so the message bus retries rather than dropping it.</summary>
+public sealed class NotificationDeliveryException : Exception
+{
+    public NotificationDeliveryException(Notification notification, string message)
+        : base($"{message} (notification {notification.Id}, channel {notification.Channel})")
     {
-        if (string.Equals(existing.Status, "Sent", StringComparison.OrdinalIgnoreCase))
-        {
-            _logger.LogInformation(
-                "Skipping duplicate notification for SourceEventId {SourceEventId} on channel {Channel}; already sent ({NotificationId}).",
-                existing.SourceEventId, existing.Channel, existing.Id);
-            return (null, true);
-        }
-
-        existing.RetryCount++;
-        return (existing, true);
     }
 }

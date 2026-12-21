@@ -1,64 +1,43 @@
 using System;
-using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Elastic.Clients.Elasticsearch;
 using Elastic.Transport;
 using MassTransit;
 using SearchService.Consumers;
 using SearchService.Endpoints;
-using SearchService.Infrastructure;
+using SearchService.Indexing;
 using EventBus;
+using ServiceDefaults.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
 
-var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = builder.Configuration.GetRequiredJwtSecret();
+// Validates tokens issued by IdentityService with the shared, fail-fast JwtSettings (no built-in fallback key).
+builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
-builder.Services.AddAuthentication(options =>
+// Endpoint and credentials come from configuration and are validated now (see ElasticsearchSettings).
+var elasticsearch = ElasticsearchSettings.FromConfiguration(builder.Configuration);
+var settings = new ElasticsearchClientSettings(elasticsearch.Endpoint);
+if (elasticsearch.HasCredentials)
 {
-    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-})
-.AddJwtBearer(options =>
-{
-    options.TokenValidationParameters = new TokenValidationParameters
-    {
-        ValidateIssuer = true,
-        ValidateAudience = true,
-        ValidateLifetime = true,
-        ValidateIssuerSigningKey = true,
-        ValidIssuer = jwtSettings["Issuer"] ?? "LegalPlatform.Identity",
-        ValidAudience = jwtSettings["Audience"] ?? "LegalPlatform.Clients",
-        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey))
-    };
-});
+    settings.Authentication(new BasicAuthentication(elasticsearch.Username!, elasticsearch.Password!));
+}
 
-builder.Services.AddAuthorization();
-
-// Elasticsearch credentials come from configuration so a deployed environment can point at a
-// managed cluster without a rebuild.
-var elasticSettings = builder.Configuration.GetSection("Elasticsearch");
-var elasticUri = builder.Configuration.GetConnectionString("elasticsearch")
-    ?? throw new InvalidOperationException("Missing connection string 'elasticsearch'.");
-var settings = new ElasticsearchClientSettings(new Uri(elasticUri))
-    .Authentication(new BasicAuthentication(
-        elasticSettings["Username"] ?? throw new InvalidOperationException("Missing configuration 'Elasticsearch:Username'."),
-        elasticSettings["Password"] ?? throw new InvalidOperationException("Missing configuration 'Elasticsearch:Password'.")));
 builder.Services.AddSingleton(new ElasticsearchClient(settings));
-builder.Services.AddSingleton<ISearchIndexInitializer, SearchIndexInitializer>();
+builder.Services.AddSingleton<ISearchIndex, ElasticSearchIndex>();
 
-builder.Services.AddEventBus(builder.Configuration, "search", x =>
+builder.Services.AddEventBus("SearchService", builder.Configuration, x =>
 {
     x.AddConsumer<WorkflowStepAssignedConsumer>();
     x.AddConsumer<WorkflowCompletedConsumer>();
+    x.AddConsumer<CaseCreatedConsumer>();
+    x.AddConsumer<DocumentVersionUploadedConsumer>();
 });
 
 builder.Services.AddEndpointsApiExplorer();
@@ -98,16 +77,6 @@ if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
-}
-
-try
-{
-    var indexInitializer = app.Services.GetRequiredService<ISearchIndexInitializer>();
-    await indexInitializer.EnsureIndexAsync(app.Lifetime.ApplicationStopping);
-}
-catch (Exception ex)
-{
-    app.Logger.LogWarning(ex, "Elasticsearch index initialization failed during startup; it will retry lazily on demand.");
 }
 
 app.MapSearchEndpoints();

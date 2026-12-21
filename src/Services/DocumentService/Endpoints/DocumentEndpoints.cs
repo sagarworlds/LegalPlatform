@@ -1,32 +1,32 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
-using Amazon.S3;
-using Amazon.S3.Model;
-using Contracts;
-using DocumentService.Domain;
-using DocumentService.Infrastructure;
-using EventBus.Abstractions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
-using Npgsql;
+using DocumentService.Domain;
+using DocumentService.Infrastructure;
+using DocumentService.Models;
+using DocumentService.Storage;
+using Auditing;
+using EventBus.Abstractions;
+using Contracts;
+using ServiceDefaults.Paging;
+using ServiceDefaults.Security;
 
 namespace DocumentService.Endpoints;
 
 public static class DocumentEndpoints
 {
-    private const string BucketName = "legal-documents";
-
     public static IEndpointRouteBuilder MapDocumentEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var group = endpoints.MapGroup("/api/v1/documents").RequireAuthorization();
+        // TenantMember rejects tokens without an organization claim (403) before any handler runs.
+        var group = endpoints.MapGroup("/api/v1/documents").RequireAuthorization(Policies.TenantMember);
 
         group.MapGet("/", ListDocumentsAsync);
         group.MapPost("/", UploadDocumentAsync).DisableAntiforgery();
@@ -39,540 +39,268 @@ public static class DocumentEndpoints
         return endpoints;
     }
 
-    public record DocumentVersionResponse(
-        Guid VersionId,
-        Guid DocumentId,
-        int VersionNumber,
-        string FileName,
-        long FileSize,
-        string MimeType,
-        string Sha256Hash,
-        Guid CreatedBy,
-        DateTime CreatedDate,
-        string ChangeComment,
-        bool IsCurrent);
-
-    public record DocumentResponse(
-        Guid Id,
-        Guid TenantId,
-        string Title,
-        string Category,
-        Guid OwnerId,
-        DateTime CreatedDate,
-        string Status,
-        Guid? CurrentVersionId,
-        DocumentVersionResponse? CurrentVersion,
-        IReadOnlyList<DocumentVersionResponse> Versions);
-
-    private static async Task<IResult> ListDocumentsAsync(
-        HttpContext httpContext,
+    /// <summary>The caller's tenant's documents, newest first, each with its current version only.</summary>
+    /// <param name="from">Documents to skip, for paging.</param>
+    /// <param name="size">Documents to return (1-100, default 20).</param>
+    internal static async Task<IResult> ListDocumentsAsync(
+        int? from,
+        int? size,
+        UserContext user,
         DocumentDbContext dbContext)
     {
-        if (TryGetUserContextOrError(httpContext, out _, out var tenantId) is { } authError)
-        {
-            return authError;
-        }
+        var page = PageRequest.Of(from, size);
 
+        // Id breaks ties so pages stay stable when several documents share a creation time.
         var documents = await dbContext.Documents
             .AsNoTracking()
-            .Include(d => d.CurrentVersion)
-            .Include(d => d.Versions)
-            .Where(d => d.TenantId == tenantId)
+            .Where(d => d.TenantId == user.TenantId)
             .OrderByDescending(d => d.CreatedDate)
+            .ThenBy(d => d.Id)
+            .Skip(page.From)
+            .Take(page.Size)
             .ToListAsync();
 
-        return Results.Ok(documents.Select(ToDocumentResponse).ToList());
+        var ids = documents.Select(d => d.Id).ToList();
+        var currentVersions = await dbContext.DocumentVersions
+            .AsNoTracking()
+            .Where(v => v.IsCurrent && ids.Contains(v.DocumentId))
+            .ToListAsync();
+
+        return Results.Ok(documents.Select(d =>
+            DocumentResponse.From(d, currentVersions.FirstOrDefault(v => v.DocumentId == d.Id))));
     }
 
-    private static async Task<IResult> UploadDocumentAsync(
+    // title/category/changeComment are bound from the multipart body ([FromForm]). Without the attribute, minimal APIs
+    // read plain string parameters from the query string, so the portal's multipart upload was rejected with 400.
+    internal static async Task<IResult> UploadDocumentAsync(
+        UserContext user,
         HttpContext httpContext,
-        IFormFile? file,
-        [FromForm] string? title,
-        [FromForm] string? category,
+        IFormFile file,
+        [FromForm] string title,
+        [FromForm] string category,
         DocumentDbContext dbContext,
-        IAmazonS3 s3Client,
+        IDocumentStorage storage,
         IEventBus eventBus,
+        IAuditPublisher audit,
         ILoggerFactory loggerFactory)
     {
-        if (TryGetUserContextOrError(httpContext, out var userId, out var tenantId) is { } authError)
-        {
-            return authError;
-        }
-
-        if (!TryValidateFile(file, out var safeFileName, out var contentType, out var fileError))
-        {
-            return fileError!;
-        }
-
-        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(category))
-        {
-            return Results.BadRequest(new { Message = "Title and category are required." });
-        }
-
-        var trimmedTitle = title.Trim();
-        var trimmedCategory = category.Trim();
-        var logger = loggerFactory.CreateLogger("DocumentService.Endpoints.DocumentEndpoints");
-
-        await EnsureBucketExistsAsync(s3Client);
-
-        using var stream = file!.OpenReadStream();
-        var sha256Hash = await ComputeSha256HashAsync(stream);
-
+        var fileName = SafeFileName(file.FileName);
         var fileId = Guid.NewGuid();
-        var storagePath = $"{tenantId}/{fileId}_{safeFileName}";
+        var storagePath = $"{user.TenantId}/{fileId}_{fileName}";
+
+        await using var stream = file.OpenReadStream();
+        var sha256Hash = await ComputeSha256HashAsync(stream);
         stream.Position = 0;
 
-        await s3Client.PutObjectAsync(new PutObjectRequest
-        {
-            BucketName = BucketName,
-            Key = storagePath,
-            InputStream = stream,
-            ContentType = contentType
-        });
+        await storage.SaveAsync(storagePath, stream);
 
-        var document = new Document(Guid.NewGuid(), tenantId, trimmedTitle, trimmedCategory, userId);
-        var version = new DocumentVersion(
-            fileId,
-            document.Id,
-            versionNumber: 1,
-            storagePath: storagePath,
-            fileName: safeFileName,
-            fileSize: file.Length,
-            mimeType: contentType,
-            sha256Hash: sha256Hash,
-            createdBy: userId,
-            changeComment: "Initial Upload"
-        );
-
-        document.Versions.Add(version);
-        document.CurrentVersionId = version.VersionId;
-        document.CurrentVersion = version;
+        var document = new Document(Guid.NewGuid(), user.TenantId, title, category, user.UserId);
+        var version = document.AddVersion(
+            fileId, storagePath, fileName, file.Length, file.ContentType, sha256Hash, user.UserId, "Initial Upload");
 
         dbContext.Documents.Add(document);
-        try
-        {
-            await dbContext.SaveChangesAsync();
-        }
-        catch
-        {
-            await TryDeleteS3ObjectAsync(s3Client, storagePath, logger);
-            throw;
-        }
 
-        await PublishAuditLogAsync(
-            eventBus,
-            httpContext,
-            tenantId,
-            userId,
-            entityType: "Document",
-            entityId: document.Id.ToString(),
-            action: "Upload",
-            newValues: $"Title: {document.Title}, File: {version.FileName}");
+        // Events go to the outbox and are written by the same SaveChanges as the document, so they commit (or fail) together.
+        await PublishVersionUploadedAsync(eventBus, user, document, version);
+        await audit.PublishAsync(httpContext, AuditEntry.By(user,
+            entityType: "Document", entityId: document.Id.ToString(), action: "Upload",
+            newValues: $"Title: {document.Title}, File: {version.FileName}"));
+
+        await SaveOrDiscardBlobAsync(dbContext, storage, storagePath, loggerFactory);
 
         return Results.Ok(new { DocumentId = document.Id, VersionId = version.VersionId, Message = "Document uploaded successfully." });
     }
 
-    private static async Task<IResult> UploadNewVersionAsync(
+    internal static async Task<IResult> UploadNewVersionAsync(
         Guid id,
+        UserContext user,
         HttpContext httpContext,
-        IFormFile? file,
-        [FromForm] string? changeComment,
+        IFormFile file,
+        [FromForm] string changeComment,
         DocumentDbContext dbContext,
-        IAmazonS3 s3Client,
+        IDocumentStorage storage,
         IEventBus eventBus,
+        IAuditPublisher audit,
         ILoggerFactory loggerFactory)
     {
-        if (TryGetUserContextOrError(httpContext, out var userId, out var tenantId) is { } authError)
-        {
-            return authError;
-        }
-
-        if (!TryValidateFile(file, out var safeFileName, out var contentType, out var fileError))
-        {
-            return fileError!;
-        }
-
-        if (string.IsNullOrWhiteSpace(changeComment))
-        {
-            return Results.BadRequest(new { Message = "ChangeComment is required." });
-        }
-
         var document = await dbContext.Documents
             .Include(d => d.Versions)
-            .FirstOrDefaultAsync(d => d.Id == id && d.TenantId == tenantId);
+            .FirstOrDefaultAsync(d => d.Id == id && d.TenantId == user.TenantId);
 
         if (document == null)
         {
             return Results.NotFound();
         }
 
-        var logger = loggerFactory.CreateLogger("DocumentService.Endpoints.DocumentEndpoints");
-
-        await EnsureBucketExistsAsync(s3Client);
-
-        using var stream = file!.OpenReadStream();
-        var sha256Hash = await ComputeSha256HashAsync(stream);
-
+        var fileName = SafeFileName(file.FileName);
         var fileId = Guid.NewGuid();
-        var storagePath = $"{tenantId}/{fileId}_{safeFileName}";
+        var storagePath = $"{user.TenantId}/{fileId}_{fileName}";
+
+        await using var stream = file.OpenReadStream();
+        var sha256Hash = await ComputeSha256HashAsync(stream);
         stream.Position = 0;
 
-        await s3Client.PutObjectAsync(new PutObjectRequest
-        {
-            BucketName = BucketName,
-            Key = storagePath,
-            InputStream = stream,
-            ContentType = contentType
-        });
+        await storage.SaveAsync(storagePath, stream);
 
-        foreach (var oldVer in document.Versions)
-        {
-            oldVer.IsCurrent = false;
-        }
+        var version = document.AddVersion(
+            fileId, storagePath, fileName, file.Length, file.ContentType, sha256Hash, user.UserId, changeComment ?? string.Empty);
 
-        var nextVersionNumber = (document.Versions.Max(v => (int?)v.VersionNumber) ?? 0) + 1;
-        var version = new DocumentVersion(
-            fileId,
-            document.Id,
-            versionNumber: nextVersionNumber,
-            storagePath: storagePath,
-            fileName: safeFileName,
-            fileSize: file.Length,
-            mimeType: contentType,
-            sha256Hash: sha256Hash,
-            createdBy: userId,
-            changeComment: changeComment.Trim()
-        );
+        await PublishVersionUploadedAsync(eventBus, user, document, version);
+        await audit.PublishAsync(httpContext, AuditEntry.By(user,
+            entityType: "DocumentVersion", entityId: version.VersionId.ToString(), action: "UploadVersion",
+            newValues: $"DocumentId: {document.Id}, Version: {version.VersionNumber}, File: {version.FileName}"));
 
-        document.Versions.Add(version);
-        document.CurrentVersionId = version.VersionId;
-        document.CurrentVersion = version;
-        document.ConcurrencyStamp = Guid.NewGuid();
-
-        try
-        {
-            await dbContext.SaveChangesAsync();
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            await TryDeleteS3ObjectAsync(s3Client, storagePath, logger);
-            return Results.Conflict(new { Message = "The document was modified concurrently. Please retry." });
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
-        {
-            await TryDeleteS3ObjectAsync(s3Client, storagePath, logger);
-            return Results.Conflict(new { Message = "A concurrent version upload conflicted. Please retry." });
-        }
-        catch
-        {
-            await TryDeleteS3ObjectAsync(s3Client, storagePath, logger);
-            throw;
-        }
-
-        await PublishAuditLogAsync(
-            eventBus,
-            httpContext,
-            tenantId,
-            userId,
-            entityType: "DocumentVersion",
-            entityId: version.VersionId.ToString(),
-            action: "UploadVersion",
-            newValues: $"DocumentId: {document.Id}, Version: {version.VersionNumber}, File: {version.FileName}");
+        await SaveOrDiscardBlobAsync(dbContext, storage, storagePath, loggerFactory);
 
         return Results.Ok(new { DocumentId = document.Id, VersionId = version.VersionId, Message = "New document version uploaded successfully." });
     }
 
-    private static async Task<IResult> GetDocumentVersionsAsync(
+    internal static async Task<IResult> GetDocumentVersionsAsync(
         Guid id,
-        HttpContext httpContext,
+        UserContext user,
         DocumentDbContext dbContext)
     {
-        if (TryGetUserContextOrError(httpContext, out _, out var tenantId) is { } authError)
-        {
-            return authError;
-        }
-
         var versions = await dbContext.DocumentVersions
             .AsNoTracking()
-            .Where(v => v.DocumentId == id && v.Document.TenantId == tenantId)
+            .Where(v => v.DocumentId == id && v.Document.TenantId == user.TenantId)
             .OrderByDescending(v => v.VersionNumber)
             .ToListAsync();
 
-        return Results.Ok(versions.Select(ToVersionResponse).ToList());
+        return Results.Ok(versions.Select(DocumentVersionResponse.From));
     }
 
-    private static async Task<IResult> DownloadCurrentVersionAsync(
+    internal static async Task<IResult> DownloadCurrentVersionAsync(
         Guid id,
+        UserContext user,
         HttpContext httpContext,
         DocumentDbContext dbContext,
-        IAmazonS3 s3Client,
-        IEventBus eventBus,
-        ILoggerFactory loggerFactory)
+        IDocumentStorage storage,
+        IAuditPublisher audit)
     {
-        if (TryGetUserContextOrError(httpContext, out var userId, out var tenantId) is { } authError)
-        {
-            return authError;
-        }
-
-        var document = await dbContext.Documents
-            .AsNoTracking()
-            .Include(d => d.CurrentVersion)
-            .FirstOrDefaultAsync(d => d.Id == id && d.TenantId == tenantId);
-
-        if (document == null || document.CurrentVersion == null)
-        {
-            return Results.NotFound();
-        }
-
-        var logger = loggerFactory.CreateLogger("DocumentService.Endpoints.DocumentEndpoints");
-        return await StreamDocumentVersionAsync(
-            httpContext,
-            s3Client,
-            eventBus,
-            logger,
-            tenantId,
-            userId,
-            entityType: "Document",
-            entityId: document.Id.ToString(),
-            action: "Download",
-            auditNewValues: $"FileName: {document.CurrentVersion.FileName}",
-            version: document.CurrentVersion);
-    }
-
-    private static async Task<IResult> DownloadSpecificVersionAsync(
-        Guid id,
-        Guid versionId,
-        HttpContext httpContext,
-        DocumentDbContext dbContext,
-        IAmazonS3 s3Client,
-        IEventBus eventBus,
-        ILoggerFactory loggerFactory)
-    {
-        if (TryGetUserContextOrError(httpContext, out var userId, out var tenantId) is { } authError)
-        {
-            return authError;
-        }
-
         var version = await dbContext.DocumentVersions
             .AsNoTracking()
-            .FirstOrDefaultAsync(v => v.VersionId == versionId && v.DocumentId == id && v.Document.TenantId == tenantId);
+            .Where(v => v.DocumentId == id && v.IsCurrent && v.Document.TenantId == user.TenantId)
+            .OrderByDescending(v => v.VersionNumber)
+            .FirstOrDefaultAsync();
 
         if (version == null)
         {
             return Results.NotFound();
         }
 
-        var logger = loggerFactory.CreateLogger("DocumentService.Endpoints.DocumentEndpoints");
-        return await StreamDocumentVersionAsync(
-            httpContext,
-            s3Client,
-            eventBus,
-            logger,
-            tenantId,
-            userId,
-            entityType: "DocumentVersion",
-            entityId: version.VersionId.ToString(),
-            action: "DownloadVersion",
-            auditNewValues: $"DocumentId: {id}, Version: {version.VersionNumber}, FileName: {version.FileName}",
-            version: version);
+        var content = await storage.OpenReadAsync(version.StoragePath);
+
+        await audit.PublishAsync(httpContext, AuditEntry.By(user,
+            entityType: "Document", entityId: id.ToString(), action: "Download",
+            newValues: $"FileName: {version.FileName}"));
+
+        // Reading changes no data, but the outbox row holding the audit event only exists once it is saved.
+        await dbContext.SaveChangesAsync();
+
+        return Results.File(content, version.MIMEType, version.FileName);
     }
 
-    private static async Task<IResult> GetMetadataAsync(
+    internal static async Task<IResult> DownloadSpecificVersionAsync(
         Guid id,
+        Guid versionId,
+        UserContext user,
         HttpContext httpContext,
-        DocumentDbContext dbContext)
+        DocumentDbContext dbContext,
+        IDocumentStorage storage,
+        IAuditPublisher audit)
     {
-        if (TryGetUserContextOrError(httpContext, out _, out var tenantId) is { } authError)
+        var version = await dbContext.DocumentVersions
+            .AsNoTracking()
+            .FirstOrDefaultAsync(v => v.VersionId == versionId && v.DocumentId == id && v.Document.TenantId == user.TenantId);
+
+        if (version == null)
         {
-            return authError;
+            return Results.NotFound();
         }
 
+        var content = await storage.OpenReadAsync(version.StoragePath);
+
+        await audit.PublishAsync(httpContext, AuditEntry.By(user,
+            entityType: "DocumentVersion", entityId: version.VersionId.ToString(), action: "DownloadVersion",
+            newValues: $"DocumentId: {id}, Version: {version.VersionNumber}, FileName: {version.FileName}"));
+
+        // Reading changes no data, but the outbox row holding the audit event only exists once it is saved.
+        await dbContext.SaveChangesAsync();
+
+        return Results.File(content, version.MIMEType, version.FileName);
+    }
+
+    internal static async Task<IResult> GetMetadataAsync(
+        Guid id,
+        UserContext user,
+        DocumentDbContext dbContext)
+    {
         var document = await dbContext.Documents
             .AsNoTracking()
-            .Include(d => d.CurrentVersion)
             .Include(d => d.Versions)
-            .FirstOrDefaultAsync(d => d.Id == id && d.TenantId == tenantId);
+            .FirstOrDefaultAsync(d => d.Id == id && d.TenantId == user.TenantId);
 
         if (document == null)
         {
             return Results.NotFound();
         }
 
-        return Results.Ok(ToDocumentResponse(document));
+        return Results.Ok(DocumentResponse.From(document));
     }
 
-    private static async Task<IResult> StreamDocumentVersionAsync(
-        HttpContext httpContext,
-        IAmazonS3 s3Client,
-        IEventBus eventBus,
-        ILogger logger,
-        Guid tenantId,
-        Guid userId,
-        string entityType,
-        string entityId,
-        string action,
-        string auditNewValues,
-        DocumentVersion version)
-    {
-        var response = await s3Client.GetObjectAsync(BucketName, version.StoragePath);
-        httpContext.Response.RegisterForDispose(response);
-
-        try
+    private static Task PublishVersionUploadedAsync(IEventBus eventBus, UserContext user, Document document, DocumentVersion version) =>
+        eventBus.PublishAsync(new DocumentVersionUploadedIntegrationEvent
         {
-            await PublishAuditLogAsync(
-                eventBus,
-                httpContext,
-                tenantId,
-                userId,
-                entityType,
-                entityId,
-                action,
-                auditNewValues);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Failed to publish download audit log for {EntityType} {EntityId}", entityType, entityId);
-        }
-
-        var contentType = string.IsNullOrWhiteSpace(version.MIMEType)
-            ? "application/octet-stream"
-            : version.MIMEType;
-
-        return Results.File(response.ResponseStream, contentType, version.FileName);
-    }
-
-    private static IResult? TryGetUserContextOrError(HttpContext httpContext, out Guid userId, out Guid tenantId)
-    {
-        if (httpContext.TryGetUserContext(out userId, out tenantId))
-        {
-            return null;
-        }
-
-        return httpContext.TryGetUserId(out _) ? Results.Forbid() : Results.Unauthorized();
-    }
-
-    private static bool TryValidateFile(IFormFile? file, out string safeFileName, out string contentType, out IResult? errorResult)
-    {
-        if (file == null || file.Length <= 0)
-        {
-            safeFileName = string.Empty;
-            contentType = string.Empty;
-            errorResult = Results.BadRequest(new { Message = "A non-empty file is required." });
-            return false;
-        }
-
-        var normalizedPath = (file.FileName ?? string.Empty).Replace('\\', '/');
-        var candidateName = Path.GetFileName(normalizedPath).Trim();
-        if (string.IsNullOrWhiteSpace(candidateName)
-            || candidateName is "." or ".."
-            || candidateName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-        {
-            safeFileName = string.Empty;
-            contentType = string.Empty;
-            errorResult = Results.BadRequest(new { Message = "A valid file name is required." });
-            return false;
-        }
-
-        safeFileName = candidateName;
-        contentType = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType;
-        errorResult = null;
-        return true;
-    }
-
-    private static DocumentResponse ToDocumentResponse(Document document)
-    {
-        return new DocumentResponse(
-            document.Id,
-            document.TenantId,
-            document.Title,
-            document.Category,
-            document.OwnerId,
-            document.CreatedDate,
-            document.Status,
-            document.CurrentVersionId,
-            document.CurrentVersion == null ? null : ToVersionResponse(document.CurrentVersion),
-            document.Versions
-                .OrderByDescending(v => v.VersionNumber)
-                .Select(ToVersionResponse)
-                .ToList());
-    }
-
-    private static DocumentVersionResponse ToVersionResponse(DocumentVersion version)
-    {
-        return new DocumentVersionResponse(
-            version.VersionId,
-            version.DocumentId,
-            version.VersionNumber,
-            version.FileName,
-            version.FileSize,
-            version.MIMEType,
-            version.SHA256Hash,
-            version.CreatedBy,
-            version.CreatedDate,
-            version.ChangeComment,
-            version.IsCurrent);
-    }
-
-    private static Task PublishAuditLogAsync(
-        IEventBus eventBus,
-        HttpContext httpContext,
-        Guid tenantId,
-        Guid userId,
-        string entityType,
-        string entityId,
-        string action,
-        string newValues)
-    {
-        return eventBus.PublishAsync(new AuditLogCreatedIntegrationEvent
-        {
-            TenantId = tenantId,
-            UserId = userId,
-            ServiceName = "DocumentService",
-            EntityType = entityType,
-            EntityId = entityId,
-            Action = action,
-            OldValues = string.Empty,
-            NewValues = newValues,
-            IPAddress = httpContext.GetClientIpAddress(),
-            UserAgent = httpContext.Request.Headers["User-Agent"].ToString() ?? "Unknown",
-            CorrelationId = httpContext.TraceIdentifier,
-            TraceId = httpContext.TraceIdentifier,
-            Outcome = "Success"
+            DocumentId = document.Id,
+            VersionId = version.VersionId,
+            TenantId = user.TenantId,
+            Title = document.Title,
+            Category = document.Category,
+            FileName = version.FileName,
+            VersionNumber = version.VersionNumber
         });
-    }
 
-    private static async Task TryDeleteS3ObjectAsync(IAmazonS3 s3Client, string storagePath, ILogger logger)
+    /// <summary>
+    /// The blob is written before the database row, so a failed save would leave an object nothing references.
+    /// On <see cref="DbUpdateException"/> the blob is deleted (best effort, logged if that also fails) and the
+    /// original exception is rethrown.
+    /// </summary>
+    private static async Task SaveOrDiscardBlobAsync(
+        DocumentDbContext dbContext,
+        IDocumentStorage storage,
+        string storagePath,
+        ILoggerFactory loggerFactory)
     {
         try
         {
-            await s3Client.DeleteObjectAsync(BucketName, storagePath);
+            await dbContext.SaveChangesAsync();
         }
-        catch (Exception ex)
+        catch (DbUpdateException)
         {
-            logger.LogWarning(ex, "Failed to delete orphaned S3 object {StoragePath} after database save failure.", storagePath);
-        }
-    }
-
-    private static async Task EnsureBucketExistsAsync(IAmazonS3 s3Client)
-    {
-        var bucketExists = await Amazon.S3.Util.AmazonS3Util.DoesS3BucketExistV2Async(s3Client, BucketName);
-        if (!bucketExists)
-        {
+            var logger = loggerFactory.CreateLogger(typeof(DocumentEndpoints).FullName!);
             try
             {
-                await s3Client.PutBucketAsync(BucketName);
+                await storage.DeleteAsync(storagePath);
             }
-            catch (AmazonS3Exception ex) when (ex.ErrorCode is "BucketAlreadyOwnedByYou" or "BucketAlreadyExists")
+            catch (DocumentStorageException cleanupFailure)
             {
-                // Concurrent bucket creation succeeded in another request.
+                logger.LogError(cleanupFailure, "Saving the document row failed and the uploaded blob {StoragePath} could not be removed; it is orphaned.", storagePath);
             }
+
+            throw;
         }
+    }
+
+    /// <summary>Strips any directory part a client put in the file name so it cannot shape the object key.</summary>
+    private static string SafeFileName(string? fileName)
+    {
+        var name = Path.GetFileName(fileName ?? string.Empty);
+        return string.IsNullOrWhiteSpace(name) ? "file" : name;
     }
 
     private static async Task<string> ComputeSha256HashAsync(Stream stream)
     {
-        using var sha256 = SHA256.Create();
-        var hashBytes = await sha256.ComputeHashAsync(stream);
-        return BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
+        var hashBytes = await SHA256.HashDataAsync(stream);
+        return Convert.ToHexStringLower(hashBytes);
     }
 }

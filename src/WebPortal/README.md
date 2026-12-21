@@ -1,27 +1,50 @@
-# WebPortal
+# Legal Platform web portal
 
-This project was generated with [Angular CLI](https://github.com/angular/angular-cli) version 18.2.21.
+Angular 18 (standalone components, signals, lazy routes) with Tailwind CSS. It is a client of the platform's API gateway and
+holds no business rules of its own: every service re-checks identity, tenant and role on each request.
 
-## Development server
+## Run, build, test
 
-Run `ng serve` for a dev server. Navigate to `http://localhost:4200/`. The application will automatically reload if you change any of the source files.
+```bash
+npm install
+npm start            # dev server on http://localhost:4200 (needs the gateway, see below)
+npm run build        # production build into dist/web-portal
+npm run test:ci      # Karma/Jasmine in headless Chrome, single run
+```
 
-## Code scaffolding
+Karma uses the `ChromeHeadlessCI` launcher from `karma.conf.js` (`--no-sandbox`, required in containers). Set `CHROME_BIN` to
+point at a Chrome/Chromium binary if it is not found.
 
-Run `ng generate component component-name` to generate a new component. You can also use `ng generate directive|pipe|service|class|guard|interface|enum|module`.
+## Configuration
 
-## Build
+`src/environments/environment.ts` (development) and `environment.prod.ts` (production) provide:
 
-Run `ng build` to build the project. The build artifacts will be stored in the `dist/` directory.
+| Setting | Meaning |
+| --- | --- |
+| `gatewayUrl` | Base URL of the gateway, without a trailing slash. Development: `http://localhost:5000`. **Set the production value before building.** |
+| `devLogin` | Development only: pre-fills the sign-in form with the seeded administrator. Absent in production. |
 
-## Running unit tests
+## Structure
 
-Run `ng test` to execute the unit tests via [Karma](https://karma-runner.github.io).
+```
+src/app/
+  core/            auth service, interceptor, route guards, JWT decoding, error messages, API models
+  core/api/        one typed client per backend area (cases, documents, workflows, search, audit, notifications, reports)
+  features/        one folder per page: dashboard, cases, documents, workflows, search, audit, notifications, login
+  shared/          error banner, id shortening pipe, validators (GUID check, safe return URL)
+  testing/         helpers and fixtures for specs
+```
 
-## Running end-to-end tests
+- **Authentication**: `AuthService` signs in, keeps the tokens in `sessionStorage`, and exposes the user (id, name, organization,
+  roles) read from the access token. `authInterceptor` adds the token to gateway calls only, and on a `401` refreshes it once
+  (concurrent failures share one refresh) and repeats the call; if the refresh fails the session ends.
+- **Routing**: every page except sign-in is behind `authGuard`; Audit is additionally behind `roleGuard`. The guards only avoid
+  showing pages that would be refused. The services decide.
+- **Errors**: `describeHttpError` turns a failed call into a sentence for the user (problem-details `detail`, validation
+  fields, plain messages for a lost connection, rate limiting and server errors).
+- **Downloads** go through `FileDownloader` after fetching the file with the bearer token (a plain link cannot send it).
 
-Run `ng e2e` to execute the end-to-end tests via a platform of your choice. To use this command, you need to first add a package that implements end-to-end testing capabilities.
+## Tests
 
-## Further help
-
-To get more help on the Angular CLI use `ng help` or go check out the [Angular CLI Overview and Command Reference](https://angular.dev/tools/cli) page.
+Specs sit next to the code they test. API services are checked against `HttpTestingController` (URL, method, body, query
+string), components with stubbed API services, and `app.routes.spec.ts` runs the real route table and guards.

@@ -2,14 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using Contracts;
-using EventBus.Abstractions;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using WorkflowService.Domain;
 using WorkflowService.Infrastructure;
+using WorkflowService.Models;
+using WorkflowService.Validation;
+using EventBus.Abstractions;
+using Contracts;
+using ServiceDefaults.Paging;
+using ServiceDefaults.Security;
 
 namespace WorkflowService.Endpoints;
 
@@ -17,10 +22,14 @@ public static class WorkflowEndpoints
 {
     public static IEndpointRouteBuilder MapWorkflowEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var group = endpoints.MapGroup("/api/v1/workflows").RequireAuthorization();
+        // TenantMember rejects tokens without an organization claim (403) before any handler runs.
+        var group = endpoints.MapGroup("/api/v1/workflows").RequireAuthorization(Policies.TenantMember);
 
-        group.MapPost("/templates", CreateTemplateAsync);
+        // Templates define who may approve what, so only administrators may change them.
+        group.MapPost("/templates", CreateTemplateAsync)
+            .RequireAuthorization(new AuthorizeAttribute { Roles = Roles.Admins });
         group.MapGet("/templates", GetTemplatesAsync);
+        group.MapGet("/instances", ListWorkflowInstancesAsync);
         group.MapPost("/instances", StartWorkflowInstanceAsync);
         group.MapGet("/instances/{id:guid}", GetWorkflowInstanceDetailsAsync);
         group.MapPost("/instances/{id:guid}/approve", ApproveStepAsync);
@@ -31,86 +40,19 @@ public static class WorkflowEndpoints
 
     public record StepDefinitionRequest(string StepName, string AssignedRole, int DueInDays, bool IsRequired);
     public record CreateTemplateRequest(string Name, string Description, List<StepDefinitionRequest> Steps);
-    public record StartWorkflowRequest(Guid TemplateId, string EntityType, Guid EntityId);
-    public record StepActionRequest(string? Comments);
 
-    public record WorkflowStepDto(
-        Guid StepId,
-        Guid WorkflowTemplateId,
-        int StepOrder,
-        string StepName,
-        string AssignedRole,
-        int DueInDays,
-        bool IsRequired);
-
-    public record WorkflowTemplateDto(
-        Guid Id,
-        Guid TenantId,
-        string Name,
-        string Description,
-        bool IsActive,
-        int Version,
-        IReadOnlyList<WorkflowStepDto> Steps);
-
-    public record WorkflowHistoryDto(
-        Guid HistoryId,
-        Guid WorkflowInstanceId,
-        Guid StepId,
-        string Action,
-        Guid UserId,
-        string Comments,
-        DateTime ActionDate);
-
-    public record WorkflowInstanceDto(
-        Guid Id,
-        Guid TenantId,
-        Guid WorkflowTemplateId,
-        WorkflowTemplateDto? WorkflowTemplate,
-        string EntityType,
-        Guid EntityId,
-        int CurrentStepOrder,
-        string Status,
-        Guid ConcurrencyStamp,
-        IReadOnlyList<WorkflowHistoryDto> HistoryEntries);
-
-    private static async Task<IResult> CreateTemplateAsync(
-        CreateTemplateRequest? request,
-        HttpContext httpContext,
-        WorkflowDbContext dbContext,
-        IEventBus eventBus)
+    internal static async Task<IResult> CreateTemplateAsync(
+        CreateTemplateRequest request,
+        UserContext user,
+        WorkflowDbContext dbContext)
     {
-        if (TryGetUserContextOrError(httpContext, out var userId, out var tenantId) is { } authError)
+        var errors = CreateTemplateValidator.Validate(request);
+        if (errors.Count > 0)
         {
-            return authError;
+            return Results.ValidationProblem(errors);
         }
 
-        if (!httpContext.User.HasAnyRole(PlatformRoles.AdminRoles))
-        {
-            return Results.Forbid();
-        }
-
-        if (request is null
-            || string.IsNullOrWhiteSpace(request.Name)
-            || string.IsNullOrWhiteSpace(request.Description)
-            || request.Steps is null
-            || request.Steps.Count == 0
-            || request.Steps.Any(s =>
-                s is null
-                || string.IsNullOrWhiteSpace(s.StepName)
-                || string.IsNullOrWhiteSpace(s.AssignedRole)
-                || s.DueInDays <= 0))
-        {
-            return Results.BadRequest(new
-            {
-                Message = "Template name, description, and at least one step with valid StepName, AssignedRole, and DueInDays > 0 are required."
-            });
-        }
-
-        var template = new WorkflowTemplate(
-            Guid.NewGuid(),
-            tenantId,
-            request.Name.Trim(),
-            request.Description.Trim());
+        var template = new WorkflowTemplate(Guid.NewGuid(), user.TenantId, request.Name, request.Description ?? string.Empty);
 
         var order = 1;
         foreach (var stepReq in request.Steps)
@@ -119,71 +61,99 @@ public static class WorkflowEndpoints
                 Guid.NewGuid(),
                 template.Id,
                 order++,
-                stepReq.StepName.Trim(),
-                stepReq.AssignedRole.Trim(),
+                stepReq.StepName,
+                stepReq.AssignedRole,
                 stepReq.DueInDays,
-                stepReq.IsRequired);
+                stepReq.IsRequired
+            );
             template.Steps.Add(step);
         }
 
         dbContext.Templates.Add(template);
         await dbContext.SaveChangesAsync();
 
-        await PublishAuditLogAsync(
-            eventBus,
-            httpContext,
-            tenantId,
-            userId,
-            entityType: "WorkflowTemplate",
-            entityId: template.Id.ToString(),
-            action: "Create",
-            oldValues: string.Empty,
-            newValues: $"Name: {template.Name}, Steps: {template.Steps.Count}");
-
-        return Results.Created($"/api/v1/workflows/templates/{template.Id}", ToTemplateDto(template));
+        return Results.Created($"/api/v1/workflows/templates/{template.Id}", WorkflowTemplateResponse.From(template));
     }
 
-    private static async Task<IResult> GetTemplatesAsync(
-        HttpContext httpContext,
-        WorkflowDbContext dbContext)
+    internal static async Task<IResult> GetTemplatesAsync(UserContext user, WorkflowDbContext dbContext)
     {
-        if (TryGetUserContextOrError(httpContext, out _, out var tenantId) is { } authError)
-        {
-            return authError;
-        }
-
         var templates = await dbContext.Templates
             .AsNoTracking()
             .Include(t => t.Steps)
-            .Where(t => t.TenantId == tenantId)
+            .Where(t => t.TenantId == user.TenantId)
             .ToListAsync();
 
-        return Results.Ok(templates.Select(ToTemplateDto).ToList());
+        return Results.Ok(templates.Select(WorkflowTemplateResponse.From));
     }
 
-    private static async Task<IResult> StartWorkflowInstanceAsync(
-        StartWorkflowRequest? request,
-        HttpContext httpContext,
+    /// <summary>The caller's tenant's workflows, newest first.</summary>
+    /// <param name="status">Only workflows in this status (Pending, Approved, Rejected).</param>
+    /// <param name="mine">When true, only pending workflows whose current step is assigned to a role the caller holds: the caller's task list.</param>
+    /// <param name="from">Workflows to skip, for paging.</param>
+    /// <param name="size">Workflows to return (1-100, default 20).</param>
+    internal static async Task<IResult> ListWorkflowInstancesAsync(
+        string? status,
+        bool? mine,
+        int? from,
+        int? size,
+        UserContext user,
+        WorkflowDbContext dbContext)
+    {
+        var page = PageRequest.Of(from, size);
+        var roles = user.Roles.ToList();
+
+        var query = dbContext.Instances.AsNoTracking().Where(i => i.TenantId == user.TenantId);
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            query = query.Where(i => i.Status == status);
+        }
+
+        if (mine == true)
+        {
+            query = query.Where(i => i.Status == "Pending" &&
+                i.WorkflowTemplate.Steps.Any(s => s.StepOrder == i.CurrentStepOrder && roles.Contains(s.AssignedRole)));
+        }
+
+        var rows = await query
+            .OrderByDescending(i => i.HistoryEntries.Min(h => (DateTime?)h.ActionDate))
+            .ThenBy(i => i.Id)
+            .Skip(page.From)
+            .Take(page.Size)
+            .Select(i => new
+            {
+                i.Id,
+                i.WorkflowTemplateId,
+                TemplateName = i.WorkflowTemplate.Name,
+                i.EntityType,
+                i.EntityId,
+                i.Status,
+                i.CurrentStepOrder,
+                Step = i.WorkflowTemplate.Steps
+                    .Where(s => s.StepOrder == i.CurrentStepOrder)
+                    .Select(s => new { s.StepName, s.AssignedRole })
+                    .FirstOrDefault(),
+                StartedAt = i.HistoryEntries.Min(h => (DateTime?)h.ActionDate)
+            })
+            .ToListAsync();
+
+        return Results.Ok(rows.Select(r => new WorkflowInstanceSummaryResponse(
+            r.Id, r.WorkflowTemplateId, r.TemplateName, r.EntityType, r.EntityId, r.Status, r.CurrentStepOrder,
+            r.Step?.StepName, r.Step?.AssignedRole, r.StartedAt,
+            CanAction: r.Status == "Pending" && r.Step is not null && user.IsInRole(r.Step.AssignedRole))));
+    }
+
+    public record StartWorkflowRequest(Guid TemplateId, string EntityType, Guid EntityId);
+
+    internal static async Task<IResult> StartWorkflowInstanceAsync(
+        StartWorkflowRequest request,
+        UserContext user,
         WorkflowDbContext dbContext,
         IEventBus eventBus)
     {
-        if (TryGetUserContextOrError(httpContext, out var userId, out var tenantId) is { } authError)
-        {
-            return authError;
-        }
-
-        if (request is null
-            || request.TemplateId == Guid.Empty
-            || string.IsNullOrWhiteSpace(request.EntityType)
-            || request.EntityId == Guid.Empty)
-        {
-            return Results.BadRequest(new { Message = "Valid TemplateId, EntityType, and EntityId are required." });
-        }
-
         var template = await dbContext.Templates
             .Include(t => t.Steps)
-            .FirstOrDefaultAsync(t => t.Id == request.TemplateId && t.TenantId == tenantId);
-
+            .FirstOrDefaultAsync(t => t.Id == request.TemplateId && t.TenantId == user.TenantId);
         if (template == null || !template.IsActive)
         {
             return Results.BadRequest(new { Message = "Invalid or inactive workflow template." });
@@ -194,8 +164,10 @@ public static class WorkflowEndpoints
             return Results.BadRequest(new { Message = "Cannot start workflow: template has no steps defined." });
         }
 
-        var entityType = request.EntityType.Trim();
-        var instance = new WorkflowInstance(Guid.NewGuid(), tenantId, template.Id, entityType, request.EntityId);
+        var instance = new WorkflowInstance(Guid.NewGuid(), user.TenantId, template.Id, request.EntityType, request.EntityId)
+        {
+            WorkflowTemplate = template
+        };
 
         var firstStep = template.Steps.OrderBy(s => s.StepOrder).First();
 
@@ -204,250 +176,177 @@ public static class WorkflowEndpoints
             instance.Id,
             firstStep.StepId,
             action: "Start",
-            userId: userId,
-            comments: "Workflow initialized.");
+            userId: user.UserId,
+            comments: "Workflow initialized."
+        );
         instance.HistoryEntries.Add(history);
 
         dbContext.Instances.Add(instance);
-        await dbContext.SaveChangesAsync();
 
+        // Events go to the outbox and are written by the same SaveChanges as the workflow state, so they commit together.
         await eventBus.PublishAsync(new WorkflowStepAssignedIntegrationEvent
         {
             WorkflowInstanceId = instance.Id,
             StepId = firstStep.StepId,
             StepName = firstStep.StepName,
             AssignedRole = firstStep.AssignedRole,
-            TenantId = tenantId,
-            EntityType = entityType,
+            TenantId = user.TenantId,
+            EntityType = request.EntityType,
             EntityId = request.EntityId
         });
 
-        await PublishAuditLogAsync(
-            eventBus,
-            httpContext,
-            tenantId,
-            userId,
-            entityType: "WorkflowInstance",
-            entityId: instance.Id.ToString(),
-            action: "Start",
-            oldValues: string.Empty,
-            newValues: $"TemplateId: {template.Id}, EntityType: {entityType}, EntityId: {request.EntityId}");
+        await dbContext.SaveChangesAsync();
 
-        return Results.Created($"/api/v1/workflows/instances/{instance.Id}", ToInstanceDto(instance, template));
+        return Results.Created($"/api/v1/workflows/instances/{instance.Id}", WorkflowInstanceResponse.From(instance));
     }
 
-    private static async Task<IResult> GetWorkflowInstanceDetailsAsync(
+    internal static async Task<IResult> GetWorkflowInstanceDetailsAsync(
         Guid id,
-        HttpContext httpContext,
+        UserContext user,
         WorkflowDbContext dbContext)
     {
-        if (TryGetUserContextOrError(httpContext, out _, out var tenantId) is { } authError)
-        {
-            return authError;
-        }
-
         var instance = await dbContext.Instances
             .AsNoTracking()
             .Include(i => i.WorkflowTemplate)
                 .ThenInclude(t => t.Steps)
             .Include(i => i.HistoryEntries)
-            .FirstOrDefaultAsync(i => i.Id == id && i.TenantId == tenantId);
+            .FirstOrDefaultAsync(i => i.Id == id && i.TenantId == user.TenantId);
 
         if (instance == null)
         {
             return Results.NotFound();
         }
 
-        return Results.Ok(ToInstanceDto(instance));
+        return Results.Ok(WorkflowInstanceResponse.From(instance));
     }
 
-    private static async Task<IResult> ApproveStepAsync(
+    public record StepActionRequest(string Comments);
+
+    internal static async Task<IResult> ApproveStepAsync(
         Guid id,
-        StepActionRequest? request,
-        HttpContext httpContext,
+        StepActionRequest request,
+        UserContext user,
         WorkflowDbContext dbContext,
         IEventBus eventBus)
     {
-        var loaded = await TryLoadAuthorizedPendingStepAsync(id, request, httpContext, dbContext);
-        if (loaded.Error is not null)
+        var (active, failure) = await TryGetActionableStepAsync(id, user, dbContext);
+        if (failure is not null)
         {
-            return loaded.Error;
+            return failure;
         }
 
-        var instance = loaded.Instance!;
-        var currentStep = loaded.CurrentStep!;
-        var userId = loaded.UserId;
-        var tenantId = loaded.TenantId;
-        var comments = request!.Comments ?? string.Empty;
+        var (instance, currentStep) = active!;
 
         var history = new WorkflowHistory(
             Guid.NewGuid(),
             instance.Id,
             currentStep.StepId,
             action: "Approve",
-            userId: userId,
-            comments: comments);
-        instance.HistoryEntries.Add(history);
+            userId: user.UserId,
+            comments: request.Comments ?? string.Empty
+        );
+        dbContext.History.Add(history);
 
         var nextStep = instance.WorkflowTemplate.Steps
             .OrderBy(s => s.StepOrder)
             .FirstOrDefault(s => s.StepOrder > instance.CurrentStepOrder);
 
-        var previousStepOrder = instance.CurrentStepOrder;
         if (nextStep != null)
         {
             instance.CurrentStepOrder = nextStep.StepOrder;
-        }
-        else
-        {
-            instance.Status = "Approved";
-        }
 
-        instance.ConcurrencyStamp = Guid.NewGuid();
-
-        try
-        {
-            await dbContext.SaveChangesAsync();
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            return Results.Conflict(new { Message = "Workflow state was modified concurrently. Please refresh and retry." });
-        }
-
-        if (nextStep != null)
-        {
             await eventBus.PublishAsync(new WorkflowStepAssignedIntegrationEvent
             {
                 WorkflowInstanceId = instance.Id,
                 StepId = nextStep.StepId,
                 StepName = nextStep.StepName,
                 AssignedRole = nextStep.AssignedRole,
-                TenantId = tenantId,
+                TenantId = user.TenantId,
                 EntityType = instance.EntityType,
                 EntityId = instance.EntityId
             });
         }
         else
         {
+            instance.Status = "Approved";
+
             await eventBus.PublishAsync(new WorkflowCompletedIntegrationEvent
             {
                 WorkflowInstanceId = instance.Id,
                 Title = instance.WorkflowTemplate.Name,
                 Status = "Approved",
-                TenantId = tenantId,
+                TenantId = user.TenantId,
                 EntityType = instance.EntityType,
                 EntityId = instance.EntityId
             });
         }
 
-        await PublishAuditLogAsync(
-            eventBus,
-            httpContext,
-            tenantId,
-            userId,
-            entityType: "WorkflowInstance",
-            entityId: instance.Id.ToString(),
-            action: "Approve",
-            oldValues: $"StepOrder: {previousStepOrder}, Status: Pending",
-            newValues: $"StepOrder: {instance.CurrentStepOrder}, Status: {instance.Status}");
+        // The history row, the new state and the event are written together; see StartWorkflowInstanceAsync.
+        await dbContext.SaveChangesAsync();
 
-        return Results.Ok(ToInstanceDto(instance));
+        return Results.Ok(WorkflowInstanceResponse.From(instance));
     }
 
-    private static async Task<IResult> RejectWorkflowAsync(
+    internal static async Task<IResult> RejectWorkflowAsync(
         Guid id,
-        StepActionRequest? request,
-        HttpContext httpContext,
+        StepActionRequest request,
+        UserContext user,
         WorkflowDbContext dbContext,
         IEventBus eventBus)
     {
-        var loaded = await TryLoadAuthorizedPendingStepAsync(id, request, httpContext, dbContext);
-        if (loaded.Error is not null)
+        var (active, failure) = await TryGetActionableStepAsync(id, user, dbContext);
+        if (failure is not null)
         {
-            return loaded.Error;
+            return failure;
         }
 
-        var instance = loaded.Instance!;
-        var currentStep = loaded.CurrentStep!;
-        var userId = loaded.UserId;
-        var tenantId = loaded.TenantId;
-        var comments = request!.Comments ?? string.Empty;
+        var (instance, currentStep) = active!;
 
         var history = new WorkflowHistory(
             Guid.NewGuid(),
             instance.Id,
             currentStep.StepId,
             action: "Reject",
-            userId: userId,
-            comments: comments);
-        instance.HistoryEntries.Add(history);
+            userId: user.UserId,
+            comments: request.Comments ?? string.Empty
+        );
+        dbContext.History.Add(history);
 
         instance.Status = "Rejected";
-        instance.ConcurrencyStamp = Guid.NewGuid();
-
-        try
-        {
-            await dbContext.SaveChangesAsync();
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            return Results.Conflict(new { Message = "Workflow state was modified concurrently. Please refresh and retry." });
-        }
 
         await eventBus.PublishAsync(new WorkflowCompletedIntegrationEvent
         {
             WorkflowInstanceId = instance.Id,
             Title = instance.WorkflowTemplate.Name,
             Status = "Rejected",
-            TenantId = tenantId,
+            TenantId = user.TenantId,
             EntityType = instance.EntityType,
             EntityId = instance.EntityId
         });
 
-        await PublishAuditLogAsync(
-            eventBus,
-            httpContext,
-            tenantId,
-            userId,
-            entityType: "WorkflowInstance",
-            entityId: instance.Id.ToString(),
-            action: "Reject",
-            oldValues: $"StepOrder: {currentStep.StepOrder}, Status: Pending",
-            newValues: "Status: Rejected");
+        await dbContext.SaveChangesAsync();
 
-        return Results.Ok(ToInstanceDto(instance));
+        return Results.Ok(WorkflowInstanceResponse.From(instance));
     }
 
-    private static async Task<(IResult? Error, WorkflowInstance? Instance, WorkflowStep? CurrentStep, Guid UserId, Guid TenantId)> TryLoadAuthorizedPendingStepAsync(
+    /// <summary>
+    /// Loads a pending instance of the caller's tenant and its current step, and verifies the caller holds the
+    /// role the step is assigned to. Previously any tenant member could approve or reject any step.
+    /// </summary>
+    private static async Task<(ActiveStep? Active, IResult? Failure)> TryGetActionableStepAsync(
         Guid id,
-        StepActionRequest? request,
-        HttpContext httpContext,
+        UserContext user,
         WorkflowDbContext dbContext)
     {
-        if (TryGetUserContextOrError(httpContext, out var userId, out var tenantId) is { } authError)
-        {
-            return (authError, null, null, userId, tenantId);
-        }
-
-        if (request is null)
-        {
-            return (Results.BadRequest(new { Message = "Request body is required." }), null, null, userId, tenantId);
-        }
-
         var instance = await dbContext.Instances
             .Include(i => i.WorkflowTemplate)
                 .ThenInclude(t => t.Steps)
             .Include(i => i.HistoryEntries)
-            .FirstOrDefaultAsync(i => i.Id == id && i.TenantId == tenantId);
+            .FirstOrDefaultAsync(i => i.Id == id && i.TenantId == user.TenantId);
 
-        if (instance == null)
+        if (instance == null || instance.Status != "Pending")
         {
-            return (Results.NotFound(), null, null, userId, tenantId);
-        }
-
-        if (instance.Status != "Pending")
-        {
-            return (Results.Conflict(new { Message = "Workflow is already completed." }), null, null, userId, tenantId);
+            return (null, Results.BadRequest(new { Message = "Workflow not found or is already completed." }));
         }
 
         var currentStep = instance.WorkflowTemplate.Steps
@@ -455,106 +354,19 @@ public static class WorkflowEndpoints
 
         if (currentStep == null)
         {
-            return (Results.BadRequest(new { Message = "Invalid step state." }), null, null, userId, tenantId);
+            return (null, Results.BadRequest(new { Message = "Invalid step state." }));
         }
 
-        if (!httpContext.User.HasAnyRole(
-            currentStep.AssignedRole,
-            PlatformRoles.SystemAdmin,
-            PlatformRoles.OrganizationAdmin,
-            PlatformRoles.Admin))
+        if (!user.IsInRole(currentStep.AssignedRole))
         {
-            return (Results.Forbid(), null, null, userId, tenantId);
+            return (null, Results.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Not assigned to this step",
+                detail: $"Step '{currentStep.StepName}' can only be actioned by users in the '{currentStep.AssignedRole}' role."));
         }
 
-        return (null, instance, currentStep, userId, tenantId);
+        return (new ActiveStep(instance, currentStep), null);
     }
 
-    private static IResult? TryGetUserContextOrError(HttpContext httpContext, out Guid userId, out Guid tenantId)
-    {
-        if (httpContext.TryGetUserContext(out userId, out tenantId))
-        {
-            return null;
-        }
-
-        return userId == Guid.Empty ? Results.Unauthorized() : Results.Forbid();
-    }
-
-    private static WorkflowTemplateDto ToTemplateDto(WorkflowTemplate template)
-    {
-        return new WorkflowTemplateDto(
-            template.Id,
-            template.TenantId,
-            template.Name,
-            template.Description,
-            template.IsActive,
-            template.Version,
-            template.Steps
-                .OrderBy(s => s.StepOrder)
-                .Select(s => new WorkflowStepDto(
-                    s.StepId,
-                    s.WorkflowTemplateId,
-                    s.StepOrder,
-                    s.StepName,
-                    s.AssignedRole,
-                    s.DueInDays,
-                    s.IsRequired))
-                .ToList());
-    }
-
-    private static WorkflowInstanceDto ToInstanceDto(WorkflowInstance instance, WorkflowTemplate? templateOverride = null)
-    {
-        var template = templateOverride ?? instance.WorkflowTemplate;
-        return new WorkflowInstanceDto(
-            instance.Id,
-            instance.TenantId,
-            instance.WorkflowTemplateId,
-            template is null ? null : ToTemplateDto(template),
-            instance.EntityType,
-            instance.EntityId,
-            instance.CurrentStepOrder,
-            instance.Status,
-            instance.ConcurrencyStamp,
-            instance.HistoryEntries
-                .OrderBy(h => h.ActionDate)
-                .Select(h => new WorkflowHistoryDto(
-                    h.HistoryId,
-                    h.WorkflowInstanceId,
-                    h.StepId,
-                    h.Action,
-                    h.UserId,
-                    h.Comments,
-                    h.ActionDate))
-                .ToList());
-    }
-
-    private static Task PublishAuditLogAsync(
-        IEventBus eventBus,
-        HttpContext httpContext,
-        Guid tenantId,
-        Guid userId,
-        string entityType,
-        string entityId,
-        string action,
-        string oldValues,
-        string newValues)
-    {
-        var userAgent = httpContext.Request.Headers.UserAgent.ToString();
-        return eventBus.PublishAsync(new AuditLogCreatedIntegrationEvent
-        {
-            TenantId = tenantId,
-            UserId = userId,
-            ServiceName = "WorkflowService",
-            EntityType = entityType,
-            EntityId = entityId,
-            Action = action,
-            OldValues = oldValues,
-            NewValues = newValues,
-            IPAddress = httpContext.GetClientIpAddress(),
-            UserAgent = string.IsNullOrWhiteSpace(userAgent) ? "Unknown" : userAgent,
-            CorrelationId = httpContext.TraceIdentifier,
-            TraceId = httpContext.TraceIdentifier,
-            Outcome = "Success"
-        });
-    }
+    private sealed record ActiveStep(WorkflowInstance Instance, WorkflowStep Step);
 }

@@ -1,0 +1,92 @@
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+  <div class="lg:col-span-2 space-y-6">
+    <h1 class="page-title">Documents &amp; Versions</h1>
+
+    <app-error-banner [message]="error()" (dismissed)="error.set('')" />
+
+    @if (loading()) {
+      <p class="muted">Loading...</p>
+    } @else if (documents().length === 0) {
+      <p class="muted" data-testid="empty">No documents yet. Upload the first one.</p>
+    }
+
+    <div class="grid gap-4">
+      @for (doc of documents(); track doc.id) {
+        <button type="button" (click)="select(doc)" [class.border-sky-500]="selected()?.id === doc.id" class="list-item" data-testid="document-row">
+          <div class="flex justify-between items-start gap-3">
+            <div>
+              <h2 class="font-bold text-slate-200">{{ doc.title }}</h2>
+              <span class="text-xs text-slate-400 block mt-1">Category: {{ doc.category }}</span>
+            </div>
+            <span class="badge">v{{ doc.currentVersion?.versionNumber ?? 1 }}</span>
+          </div>
+          <div class="muted mt-2">Owner {{ doc.ownerId | shortId }} · {{ doc.createdDate | date: 'mediumDate' }}</div>
+        </button>
+      }
+    </div>
+  </div>
+
+  <div class="space-y-6">
+    <section class="card" aria-labelledby="upload-doc">
+      <h2 id="upload-doc" class="text-sm font-bold text-slate-200 mb-4">Upload document</h2>
+      <form (ngSubmit)="upload(newFile)" class="space-y-3">
+        <div>
+          <label for="doc-title" class="label">Title</label>
+          <input id="doc-title" name="title" type="text" class="input" [(ngModel)]="title" />
+        </div>
+        <div>
+          <label for="doc-category" class="label">Category</label>
+          <select id="doc-category" name="category" class="input" [(ngModel)]="category">
+            @for (c of categories; track c) {
+              <option [value]="c">{{ c }}</option>
+            }
+          </select>
+        </div>
+        <div>
+          <label for="doc-file" class="label">File</label>
+          <input #newFile id="doc-file" name="file" type="file" (change)="onFileChosen($event)" class="w-full text-xs text-slate-400 file:mr-4 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-slate-800 file:text-slate-300 hover:file:bg-slate-700" />
+        </div>
+        <button type="submit" class="btn-primary w-full" [disabled]="saving()">Upload</button>
+      </form>
+    </section>
+
+    @if (selected(); as doc) {
+      <section class="card" aria-labelledby="versions">
+        <div class="flex justify-between items-start gap-2 mb-4">
+          <h2 id="versions" class="text-sm font-bold text-slate-200">Versions: {{ doc.title }}</h2>
+          <button type="button" class="btn-secondary" (click)="download(doc)" [disabled]="!doc.currentVersion">Download current</button>
+        </div>
+
+        <ul class="space-y-3 max-h-60 overflow-y-auto pr-2" data-testid="versions">
+          @for (version of versions(); track version.versionId) {
+            <li class="p-3 bg-slate-950/80 border border-slate-800 rounded-lg text-xs flex flex-col space-y-1">
+              <div class="flex justify-between items-center">
+                <span class="font-bold text-sky-400">Version {{ version.versionNumber }}@if (version.isCurrent) { <span class="badge ml-2">current</span> }</span>
+                <span class="text-[10px] text-slate-500">{{ version.fileSize | number }} bytes</span>
+              </div>
+              <span class="text-slate-300 font-medium truncate">{{ version.fileName }}</span>
+              @if (version.changeComment) {
+                <span class="text-slate-400">{{ version.changeComment }}</span>
+              }
+              <span class="text-[9px] text-slate-500 font-mono" title="SHA-256 of the stored file">sha256 {{ version.sha256Hash | shortId: 16 }}…</span>
+              <button type="button" class="btn-secondary self-start" (click)="download(doc, version)">Download</button>
+            </li>
+          }
+        </ul>
+
+        <form (ngSubmit)="uploadVersion(versionInput)" class="space-y-3 mt-4 pt-4 border-t border-slate-800">
+          <h3 class="text-xs font-bold text-slate-300">Upload a new version</h3>
+          <div>
+            <label for="version-file" class="label">File</label>
+            <input #versionInput id="version-file" name="versionFile" type="file" (change)="onVersionFileChosen($event)" class="w-full text-xs text-slate-400 file:mr-4 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-slate-800 file:text-slate-300 hover:file:bg-slate-700" />
+          </div>
+          <div>
+            <label for="version-comment" class="label">What changed</label>
+            <input id="version-comment" name="changeComment" type="text" class="input" [(ngModel)]="changeComment" />
+          </div>
+          <button type="submit" class="btn-primary w-full" [disabled]="saving()">Upload version</button>
+        </form>
+      </section>
+    }
+  </div>
+</div>
