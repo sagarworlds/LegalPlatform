@@ -1,0 +1,16 @@
+{
+  "name": "legalplatform-e2e",
+  "private": true,
+  "description": "Browser scenario that drives the portal against the real stack (Aspire AppHost: PostgreSQL, RabbitMQ, MinIO, Elasticsearch, Mailpit, the YARP gateway and every service).",
+  "scripts": {
+    "wait": "node wait.js",
+    "serve-portal": "node serve-portal.js",
+    "test": "node run.js"
+  },
+  "dependencies": {
+    "playwright": "1.66.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

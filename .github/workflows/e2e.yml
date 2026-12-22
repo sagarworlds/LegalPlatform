@@ -1,0 +1,134 @@
+name: E2E
+
+# Starts the real stack with the Aspire AppHost (PostgreSQL, RabbitMQ, MinIO, Elasticsearch, Mailpit, every service and the
+# YARP gateway) and drives the portal against it in a browser. See tests/e2e/README.md.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [master]
+  schedule:
+    # Weekly: the container images behind the AppHost can change without a commit here.
+    - cron: '47 5 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  browser:
+    name: Browser scenario on the real stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the SDK pinned in global.json
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            src/WebPortal/package-lock.json
+            tests/e2e/package-lock.json
+
+      - name: Build the portal (development configuration, which calls the gateway on localhost:5000)
+        working-directory: src/WebPortal
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build -- --configuration development
+
+      - name: Install the scenario and its browser
+        working-directory: tests/e2e
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Create the development HTTPS certificate the services' launch profiles expect
+        run: dotnet dev-certs https
+
+      - name: Start the stack (Aspire AppHost)
+        env:
+          ASPNETCORE_ENVIRONMENT: Development
+          DOTNET_ENVIRONMENT: Development
+          ASPNETCORE_URLS: http://localhost:15000
+          DOTNET_DASHBOARD_OTLP_ENDPOINT_URL: http://localhost:18889
+          DOTNET_RESOURCE_SERVICE_ENDPOINT_URL: http://localhost:18890
+          ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL: http://localhost:18889
+          ASPIRE_RESOURCE_SERVICE_ENDPOINT_URL: http://localhost:18890
+          ASPIRE_ALLOW_UNSECURED_TRANSPORT: 'true'
+          DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: 'true'
+          PgAdmin__Enabled: 'false'
+          Gateway__PermitLimit: '2000'
+        run: |
+          nohup dotnet run --project src/AppHost --no-launch-profile > "$RUNNER_TEMP/apphost.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/apphost.pid"
+
+      - name: Wait for the whole stack
+        env:
+          E2E_STACK_TIMEOUT_MS: '900000'
+        run: node tests/e2e/wait.js
+
+      - name: Serve the portal
+        run: |
+          nohup node tests/e2e/serve-portal.js > "$RUNNER_TEMP/portal.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -sf -o /dev/null http://localhost:4200 && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/portal.log"
+          exit 1
+
+      - name: Run the browser scenario
+        working-directory: tests/e2e
+        env:
+          E2E_OUT_DIR: ${{ runner.temp }}/e2e-out
+        run: npm test
+
+      - name: Collect logs
+        if: always()
+        run: |
+          out="$RUNNER_TEMP/diagnostics"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/apphost.log" "$RUNNER_TEMP/portal.log" "$out/" 2>/dev/null || true
+          docker ps -a --format '{{.Names}}  {{.Image}}  {{.Status}}' | tee "$out/containers.txt" || true
+          docker images --format '{{.Repository}}:{{.Tag}}  {{.Digest}}  {{.Size}}' | tee "$out/images.txt" || true
+          for id in $(docker ps -aq); do
+            name=$(docker inspect -f '{{.Name}}' "$id" | tr -d '/')
+            docker logs "$id" > "$out/container-$name.log" 2>&1 || true
+          done
+          # Aspire keeps each service's console output in its own session directory under /tmp.
+          for dir in /tmp/aspire*; do
+            if [ -d "$dir" ]; then cp -r "$dir" "$out/" 2>/dev/null || true; fi
+          done
+          echo '--- end of the AppHost log'
+          tail -n 40 "$out/apphost.log" 2>/dev/null || true
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: |
+            ${{ runner.temp }}/e2e-out
+            ${{ runner.temp }}/diagnostics
+          if-no-files-found: ignore
+
+      - name: Stop the stack
+        if: always()
+        run: kill "$(cat "$RUNNER_TEMP/apphost.pid")" 2>/dev/null || true
