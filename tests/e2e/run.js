@@ -43,7 +43,7 @@ async function main() {
     return;
   }
 
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(config.browserPath ? { executablePath: config.browserPath } : {});
   try {
     const admin = await openUser(browser, reporter, 'admin');
     await adminFlow({ ...admin, reporter, files, state });

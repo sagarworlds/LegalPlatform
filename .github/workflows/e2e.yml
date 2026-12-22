@@ -1,6 +1,6 @@
 name: E2E
 
-# Starts the real stack with the Aspire AppHost (PostgreSQL, RabbitMQ, MinIO, Elasticsearch, Mailpit, every service and the
+# Starts the real stack with the Aspire AppHost (PostgreSQL, RabbitMQ, S3 storage, Elasticsearch, Mailpit, every service and the
 # YARP gateway) and drives the portal against it in a browser. See tests/e2e/README.md.
 on:
   push:
@@ -78,6 +78,9 @@ jobs:
           # Shows what each resource is waiting for and whether its health checks pass.
           Logging__LogLevel__Aspire.Hosting.ApplicationModel: Debug
           Logging__LogLevel__Microsoft.Extensions.Diagnostics.HealthChecks: Information
+          # Aspire's orchestrator writes why a container could not be created (a withdrawn image, say) only to these logs.
+          DCP_DIAGNOSTICS_LOG_FOLDER: ${{ runner.temp }}/dcp
+          DCP_DIAGNOSTICS_LOG_LEVEL: debug
         run: |
           nohup dotnet run --project src/AppHost --no-launch-profile > "$RUNNER_TEMP/apphost.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/apphost.pid"
@@ -124,6 +127,7 @@ jobs:
           done
           # Aspire keeps each service's console output in its own session directory under /tmp. Sockets are left out.
           find /tmp/aspire* -type f -exec cp --parents {} "$out/" \; 2>/dev/null || true
+          cp -r "$RUNNER_TEMP/dcp" "$out/" 2>/dev/null || true
 
           # The job log is readable through the API even where the artifact store is not, so print the essentials on failure.
           if [ "$JOB_STATUS" != "success" ]; then
@@ -133,20 +137,18 @@ jobs:
             for port in 64126 64129 64127 64573 64571 49682 49680 63138 63162 63954 5000; do
               echo "$port: $(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://localhost:$port/alive")"
             done
-            echo "minio health: $(curl -s -m 3 -o /dev/null -w '%{http_code}' http://localhost:9000/minio/health/live)"
+            echo "object storage health: $(curl -s -m 3 -o /dev/null -w '%{http_code}' http://localhost:9000/health)"
             echo '=== AppHost log: waiting, health and errors'
             grep -iE 'wait|health|fail|error|exception|unhealthy|documentservice' "$out/apphost.log" | tail -n 60 | cut -c1-240 || true
             echo '=== end of the AppHost log'
             tail -n 30 "$out/apphost.log" | cut -c1-240 || true
             echo '=== files Aspire wrote'
             find /tmp/aspire* -type f 2>/dev/null | head -60 || true
-            echo '=== start output of each container (why one did not start)'
-            find /tmp/aspire* -type f \( -name '*_startout_*' -o -name '*_starterr_*' \) -size -1M 2>/dev/null | while read -r file; do
-              if [ -s "$file" ]; then
-                echo "--- $(basename "$file")"
-                tail -n 6 "$file" | cut -c1-300
-              fi
-            done
+            echo '=== why a container could not be created'
+            grep -h '"msg":"Could not create the container"' "$RUNNER_TEMP"/dcp/*.log 2>/dev/null \
+              | sed -E 's/.*"error":"//; s/"[,}].*$//; s/\\n/\n/g' \
+              | grep -iE 'unable to find|error response|denied|not found|unknown' | grep -v 'No such container' \
+              | sort -u | cut -c1-300 | head -20 || true
             echo '=== errors in service output'
             find /tmp/aspire* -type f -size -3M 2>/dev/null | while read -r file; do
               if grep -qiE 'unhandled|exception|crit:|fail:' "$file"; then

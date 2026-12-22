@@ -1,6 +1,6 @@
 # End-to-end browser test
 
-Drives the portal in a real browser against the whole platform: PostgreSQL, RabbitMQ, MinIO, Elasticsearch and Mailpit in
+Drives the portal in a real browser against the whole platform: PostgreSQL, RabbitMQ, S3-compatible storage, Elasticsearch and Mailpit in
 containers, every service, and the YARP gateway, all started by the Aspire AppHost. CI runs it on every push
 (`.github/workflows/e2e.yml`).
 
@@ -41,6 +41,7 @@ Screenshots and `report.json` are written to `tests/e2e/out`.
 | `GATEWAY_URL` | `http://localhost:5000` |
 | `MAILPIT_URL` | `http://localhost:8025` |
 | `E2E_OUT_DIR` | `tests/e2e/out` |
+| `E2E_BROWSER_PATH` | the browser `playwright install` provides |
 | `E2E_STACK_TIMEOUT_MS` | 600000 |
 | `E2E_ADMIN_EMAIL`, `E2E_ADMIN_PASSWORD` | the Development administrator |
 

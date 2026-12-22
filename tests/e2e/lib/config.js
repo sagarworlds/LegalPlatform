@@ -16,6 +16,9 @@ module.exports = {
   /** Screenshots and the JSON report are written here. */
   outDir: path.resolve(env('E2E_OUT_DIR', path.join(__dirname, '..', 'out'))),
 
+  /** A Chromium or Chrome to drive instead of the one `playwright install` provides. */
+  browserPath: env('E2E_BROWSER_PATH', ''),
+
   /** The process running the stack, if known: waiting stops as soon as it has exited instead of at the timeout. */
   stackPid: Number(env('E2E_STACK_PID', '0')),
 

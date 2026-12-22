@@ -98,7 +98,7 @@ async function adminFlow({ page, ui, reporter, files, state }) {
     assert.ok(state.caseId, 'CASE-2026-001 should be listed');
   });
 
-  // ---- documents (real MinIO) -----------------------------------------------------------------------------------------
+  // ---- documents (real S3 storage) -----------------------------------------------------------------------------------------
   await step('documents: uploading creates version 1, shows it, and shows the SHA-256 of the bytes that were sent', async () => {
     await ui.navTo('Documents');
     await page.locator('[data-testid=empty]').waitFor();
@@ -213,7 +213,11 @@ async function adminFlow({ page, ui, reporter, files, state }) {
     await page.click('button:text-is("Reject")');
     await page.waitForFunction(() => document.querySelector('#wf-detail + .badge')?.textContent.trim() === 'Rejected');
     await page.getByRole('tab', { name: 'Rejected' }).click();
-    await ui.waitRows('[data-testid=workflow-row]', 1);
+    // The rows of the previous tab stay until the new list arrives, so wait for a list that only the filter can produce.
+    await page.waitForFunction(() => {
+      const rows = [...document.querySelectorAll('[data-testid=workflow-row]')];
+      return rows.length === 1 && rows[0].querySelector('.badge')?.textContent.trim() === 'Rejected';
+    });
   });
 
   // ---- dashboard and notifications (fed by events through RabbitMQ) -------------------------------------------------------
@@ -292,18 +296,29 @@ async function adminFlow({ page, ui, reporter, files, state }) {
   });
 
   // ---- search (real Elasticsearch) -----------------------------------------------------------------------------------
-  /** Submits the search form and returns what the page then shows once the answer is in. */
+  /**
+   * Submits the search form and returns the titles once the page shows this search's answer. The previous results stay on
+   * screen for a moment after submitting, so waiting for "a result" could read them: wait for the response to this query and
+   * then for the page to show exactly what it returned.
+   */
   const search = async (text, type = '') => {
     await page.selectOption('#search-type', type);
     await page.fill('#search-text', text);
-    await page.click('button[type=submit]');
-    // The component clears its results as it submits, so neither of these is on the page until the new answer arrives.
-    await page.locator('[data-testid=result], [data-testid=no-results]').first().waitFor();
-    return {
-      titles: await page.locator('[data-testid=result] h2').allTextContents(),
-      types: await page.locator('[data-testid=result] article span, [data-testid=result] > div > span:first-child').allTextContents(),
-      noResults: (await page.locator('[data-testid=no-results]').count()) > 0,
-    };
+    const [response] = await Promise.all([
+      page.waitForResponse((r) => {
+        const url = new URL(r.url());
+        return r.request().method() === 'GET' && url.pathname === '/api/v1/search' && url.searchParams.get('q') === text && (url.searchParams.get('type') ?? '') === type;
+      }),
+      page.click('button[type=submit]'),
+    ]);
+    assert.equal(response.status(), 200, `searching for "${text}" answered ${response.status()}`);
+    const titles = (await response.json()).map((item) => item.title);
+    await page.waitForFunction((expected) => {
+      const shown = [...document.querySelectorAll('[data-testid=result] h2')].map((heading) => heading.textContent.trim());
+      const saysNone = document.querySelector('[data-testid=no-results]') !== null;
+      return JSON.stringify(shown) === JSON.stringify(expected) && saysNone === (expected.length === 0);
+    }, titles);
+    return { titles, noResults: titles.length === 0 };
   };
 
   await step('search: the case is found by title, indexed from an event through RabbitMQ into Elasticsearch', async () => {
