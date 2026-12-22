@@ -17,6 +17,10 @@
     <PackageReference Include="Aspire.Hosting.PostgreSQL" Version="13.6.5" />
     <PackageReference Include="Aspire.Hosting.Redis" Version="13.6.5" />
     <PackageReference Include="Aspire.Hosting.RabbitMQ" Version="13.6.5" />
+
+    <!-- Aspire.Hosting 13.6.5 depends on YamlDotNet 18.1.0, which NuGet audit flags (GHSA-r5w3-c3gf-w53h, high).
+         18.1.2 is the patched release. Remove this once Aspire requires it itself (17.0.2 still asks for 18.1.0). -->
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <ItemGroup>
