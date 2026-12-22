@@ -13,6 +13,16 @@ async function get(url, token) {
   return response.status;
 }
 
+/** Signal 0 delivers nothing; it only reports whether the process exists. */
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Waits until the whole stack answers, and returns an administrator's access token.
  *
@@ -38,6 +48,10 @@ async function waitForStack({ log = console.log } = {}) {
   ];
 
   for (let attempt = 1; ; attempt++) {
+    if (config.stackPid && !isRunning(config.stackPid)) {
+      throw new Error(`The process running the stack (pid ${config.stackPid}) has exited; see its log. Was still waiting for: ${pending().join(', ')}.`);
+    }
+
     try {
       gatewayReady = gatewayReady || (await get(`${config.gatewayUrl}/alive`)) === 200;
     } catch {

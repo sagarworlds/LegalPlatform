@@ -75,6 +75,9 @@ jobs:
           DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: 'true'
           PgAdmin__Enabled: 'false'
           Gateway__PermitLimit: '2000'
+          # Shows what each resource is waiting for and whether its health checks pass.
+          Logging__LogLevel__Aspire.Hosting.ApplicationModel: Debug
+          Logging__LogLevel__Microsoft.Extensions.Diagnostics.HealthChecks: Information
         run: |
           nohup dotnet run --project src/AppHost --no-launch-profile > "$RUNNER_TEMP/apphost.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/apphost.pid"
@@ -82,7 +85,12 @@ jobs:
       - name: Wait for the whole stack
         env:
           E2E_STACK_TIMEOUT_MS: '900000'
-        run: node tests/e2e/wait.js
+        run: |
+          E2E_STACK_PID="$(cat "$RUNNER_TEMP/apphost.pid")" node tests/e2e/wait.js || {
+            echo '--- end of the AppHost log'
+            tail -n 80 "$RUNNER_TEMP/apphost.log"
+            exit 1
+          }
 
       - name: Serve the portal
         run: |
@@ -102,6 +110,8 @@ jobs:
 
       - name: Collect logs
         if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
         run: |
           out="$RUNNER_TEMP/diagnostics"
           mkdir -p "$out"
@@ -112,12 +122,42 @@ jobs:
             name=$(docker inspect -f '{{.Name}}' "$id" | tr -d '/')
             docker logs "$id" > "$out/container-$name.log" 2>&1 || true
           done
-          # Aspire keeps each service's console output in its own session directory under /tmp.
-          for dir in /tmp/aspire*; do
-            if [ -d "$dir" ]; then cp -r "$dir" "$out/" 2>/dev/null || true; fi
-          done
-          echo '--- end of the AppHost log'
-          tail -n 40 "$out/apphost.log" 2>/dev/null || true
+          # Aspire keeps each service's console output in its own session directory under /tmp. Sockets are left out.
+          find /tmp/aspire* -type f -exec cp --parents {} "$out/" \; 2>/dev/null || true
+
+          # The job log is readable through the API even where the artifact store is not, so print the essentials on failure.
+          if [ "$JOB_STATUS" != "success" ]; then
+            echo '=== service processes'
+            ps -eo pid,args | grep -E 'Service(\.dll)?|Gateway(\.dll)?' | grep -v grep | cut -c1-200 || true
+            echo '=== direct answers of each service port (/alive)'
+            for port in 64126 64129 64127 64573 64571 49682 49680 63138 63162 63954 5000; do
+              echo "$port: $(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://localhost:$port/alive")"
+            done
+            echo "minio health: $(curl -s -m 3 -o /dev/null -w '%{http_code}' http://localhost:9000/minio/health/live)"
+            echo '=== AppHost log: waiting, health and errors'
+            grep -iE 'wait|health|fail|error|exception|unhealthy|documentservice' "$out/apphost.log" | tail -n 60 | cut -c1-240 || true
+            echo '=== end of the AppHost log'
+            tail -n 30 "$out/apphost.log" | cut -c1-240 || true
+            echo '=== files Aspire wrote'
+            find /tmp/aspire* -type f 2>/dev/null | head -60 || true
+            echo '=== errors in service output'
+            find /tmp/aspire* -type f -size -3M 2>/dev/null | while read -r file; do
+              if grep -qiE 'unhandled|exception|crit:|fail:' "$file"; then
+                echo "--- $file"
+                grep -iE -A6 'unhandled|exception|crit:|fail:' "$file" | head -30 | cut -c1-240
+              fi
+            done
+            echo '=== documentservice output'
+            find /tmp/aspire* -type f -iname '*documentservice*' 2>/dev/null | while read -r file; do
+              echo "--- $file"
+              tail -n 25 "$file" | cut -c1-240
+            done
+            echo '=== container logs (last lines)'
+            for file in "$out"/container-*.log; do
+              echo "--- $file"
+              tail -n 12 "$file" | cut -c1-240
+            done
+          fi
 
       - name: Upload screenshots and logs
         if: always()
