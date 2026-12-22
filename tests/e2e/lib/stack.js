@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const config = require('./config');
 const api = require('./api');
 const { sleep } = require('./sleep');
@@ -7,8 +8,11 @@ const { sleep } = require('./sleep');
 /** A gateway answer that means "the service behind this route is not up yet" (or the gateway is throttling): keep waiting. */
 const NOT_READY = new Set([429, 502, 503, 504]);
 
+/** How long one probe may take; a service that is not up can otherwise hang a probe until the gateway's own timeout. */
+const PROBE_TIMEOUT_MS = 10000;
+
 async function get(url, token) {
-  const response = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  const response = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {}, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
   await response.arrayBuffer();
   return response.status;
 }
@@ -21,6 +25,18 @@ function isRunning(pid) {
   } catch {
     return false;
   }
+}
+
+/**
+ * The AppHost reports "Resource name/instance changed state: Starting -> FailedToStart" when a container or service cannot
+ * start (an image that cannot be pulled, a missing setting). Nothing will change after that, so there is no point waiting.
+ */
+function failedResources(logFile) {
+  if (!logFile || !fs.existsSync(logFile)) {
+    return [];
+  }
+  const failures = fs.readFileSync(logFile, 'utf8').matchAll(/Resource ([\w.-]+)\/\S+ changed state: .*-> FailedToStart/g);
+  return [...new Set([...failures].map((m) => m[1]))];
 }
 
 /**
@@ -48,6 +64,11 @@ async function waitForStack({ log = console.log } = {}) {
   ];
 
   for (let attempt = 1; ; attempt++) {
+    const failed = failedResources(config.stackLog);
+    if (failed.length > 0) {
+      throw new Error(`The AppHost could not start: ${failed.join(', ')}. Was still waiting for: ${pending().join(', ')}.`);
+    }
+
     if (config.stackPid && !isRunning(config.stackPid)) {
       throw new Error(`The process running the stack (pid ${config.stackPid}) has exited; see its log. Was still waiting for: ${pending().join(', ')}.`);
     }

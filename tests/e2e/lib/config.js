@@ -19,6 +19,9 @@ module.exports = {
   /** The process running the stack, if known: waiting stops as soon as it has exited instead of at the timeout. */
   stackPid: Number(env('E2E_STACK_PID', '0')),
 
+  /** The AppHost's console log, if known: a resource it reports as failed to start ends the wait at once. */
+  stackLog: env('E2E_STACK_LOG', ''),
+
   /** How long to wait for the whole stack to come up (images are pulled, services build their databases). */
   stackTimeoutMs: Number(env('E2E_STACK_TIMEOUT_MS', String(10 * 60 * 1000))),
 

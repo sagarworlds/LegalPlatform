@@ -86,7 +86,7 @@ jobs:
         env:
           E2E_STACK_TIMEOUT_MS: '900000'
         run: |
-          E2E_STACK_PID="$(cat "$RUNNER_TEMP/apphost.pid")" node tests/e2e/wait.js || {
+          E2E_STACK_PID="$(cat "$RUNNER_TEMP/apphost.pid")" E2E_STACK_LOG="$RUNNER_TEMP/apphost.log" node tests/e2e/wait.js || {
             echo '--- end of the AppHost log'
             tail -n 80 "$RUNNER_TEMP/apphost.log"
             exit 1
@@ -140,6 +140,13 @@ jobs:
             tail -n 30 "$out/apphost.log" | cut -c1-240 || true
             echo '=== files Aspire wrote'
             find /tmp/aspire* -type f 2>/dev/null | head -60 || true
+            echo '=== start output of each container (why one did not start)'
+            find /tmp/aspire* -type f \( -name '*_startout_*' -o -name '*_starterr_*' \) -size -1M 2>/dev/null | while read -r file; do
+              if [ -s "$file" ]; then
+                echo "--- $(basename "$file")"
+                tail -n 6 "$file" | cut -c1-300
+              fi
+            done
             echo '=== errors in service output'
             find /tmp/aspire* -type f -size -3M 2>/dev/null | while read -r file; do
               if grep -qiE 'unhandled|exception|crit:|fail:' "$file"; then
