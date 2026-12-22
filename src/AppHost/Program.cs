@@ -3,8 +3,12 @@ var builder = DistributedApplication.CreateBuilder(args);
 // Core infrastructure containers
 var redis = builder.AddRedis("redis");
 var rabbitmq = builder.AddRabbitMQ("rabbitmq");
-var postgres = builder.AddPostgres("postgres")
-    .WithPgAdmin();
+var postgres = builder.AddPostgres("postgres");
+// pgAdmin is a convenience for developers and a large image; automated runs leave it out with PgAdmin__Enabled=false.
+if (!string.Equals(builder.Configuration["PgAdmin:Enabled"], "false", StringComparison.OrdinalIgnoreCase))
+{
+    postgres.WithPgAdmin();
+}
 
 // MinIO S3 Object Storage container defined as a generic container
 var minio = builder.AddContainer("minio", "minio/minio")
@@ -29,7 +33,9 @@ var elasticsearch = builder.AddContainer("elasticsearch", "docker.elastic.co/ela
     .WithHttpEndpoint(targetPort: 9200, port: 9200, name: "http")
     .WithEnvironment("discovery.type", "single-node")
     .WithEnvironment("xpack.security.enabled", "true")
-    .WithEnvironment("ELASTIC_PASSWORD", "devpassword123");
+    .WithEnvironment("ELASTIC_PASSWORD", "devpassword123")
+    // By default Elasticsearch takes half the machine's memory as its heap, far more than a development index needs.
+    .WithEnvironment("ES_JAVA_OPTS", "-Xms512m -Xmx512m");
 
 // Individual PostgreSQL databases per microservice
 var identityDb = postgres.AddDatabase("identity-db", "identity_db");
@@ -128,7 +134,7 @@ var auditService = builder.AddProject<Projects.AuditService>("auditservice")
     .WaitFor(rabbitmq);
 
 // Gateway (YARP Reverse Proxy)
-builder.AddProject<Projects.Gateway>("gateway")
+var gateway = builder.AddProject<Projects.Gateway>("gateway")
     .WithReference(identityService)
     .WithReference(userService)
     .WithReference(organizationService)
@@ -140,5 +146,12 @@ builder.AddProject<Projects.Gateway>("gateway")
     .WithReference(reportingService)
     .WithReference(auditService)
     .WithExternalHttpEndpoints();
+
+// The gateway allows each client 100 requests a minute. An automated run makes far more from one address, so it can raise
+// that with Gateway__PermitLimit.
+if (builder.Configuration["Gateway:PermitLimit"] is { Length: > 0 } permitLimit)
+{
+    gateway.WithEnvironment("RateLimiting__PermitLimit", permitLimit);
+}
 
 builder.Build().Run();
