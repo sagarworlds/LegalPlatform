@@ -4,7 +4,7 @@ using Amazon.S3.Util;
 
 namespace DocumentService.Storage;
 
-/// <summary>S3-compatible (MinIO) implementation of <see cref="IDocumentStorage"/>.</summary>
+/// <summary>S3-compatible implementation of <see cref="IDocumentStorage"/>.</summary>
 public sealed class S3DocumentStorage : IDocumentStorage
 {
     private const string BucketName = "legal-documents";

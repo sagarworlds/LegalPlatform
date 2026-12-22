@@ -10,19 +10,20 @@ if (!string.Equals(builder.Configuration["PgAdmin:Enabled"], "false", StringComp
     postgres.WithPgAdmin();
 }
 
-// MinIO S3 Object Storage container defined as a generic container
-var minio = builder.AddContainer("minio", "minio/minio")
-    .WithImageTag("latest")
-    .WithArgs("server", "/data", "--console-address", ":9001")
-    .WithHttpEndpoint(targetPort: 9000, port: 9000, name: "api")
-    .WithHttpEndpoint(targetPort: 9001, port: 9001, name: "console")
-    .WithHttpHealthCheck("/minio/health/live", endpointName: "api")
-    .WithEnvironment("MINIO_ROOT_USER", "minioadmin")
-    .WithEnvironment("MINIO_ROOT_PASSWORD", "minioadmin");
+// S3-compatible object storage for documents. The resource keeps the name "minio" because DocumentService reads
+// ConnectionStrings:minio. MinIO's own images can no longer be pulled, so this runs the Versity S3 Gateway (Apache-2.0)
+// over a directory inside the container; like the other containers here, it keeps no data across restarts.
+var minio = builder.AddContainer("minio", "versity/versitygw")
+    .WithImageTag("v1.12.0")
+    .WithArgs("--health", "/health", "posix", "/mnt")
+    .WithHttpEndpoint(targetPort: 7070, port: 9000, name: "api")
+    .WithHttpHealthCheck("/health", endpointName: "api")
+    .WithEnvironment("ROOT_ACCESS_KEY", "minioadmin")
+    .WithEnvironment("ROOT_SECRET_KEY", "minioadmin");
 
-// Mailpit SMTP container
+// Mailpit SMTP container. Versions are pinned so an image cannot change (or vanish) under a build that worked.
 var mailpit = builder.AddContainer("mailpit", "axllent/mailpit")
-    .WithImageTag("latest")
+    .WithImageTag("v1.35.1")
     .WithHttpEndpoint(targetPort: 8025, port: 8025, name: "web")
     .WithHttpEndpoint(targetPort: 1025, port: 1025, name: "smtp")
     .WithHttpHealthCheck("/livez", endpointName: "web");
