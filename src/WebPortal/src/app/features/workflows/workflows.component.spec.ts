@@ -157,6 +157,23 @@ describe('WorkflowsComponent', () => {
 
       expect(text(fixture, '[role=alert]')).toContain("needs the 'Attorney' role");
     });
+
+    it('reloads the workflow when someone else decided first, and says so', async () => {
+      await openActionable();
+      workflows.approve.and.returnValue(
+        throwError(() => new HttpErrorResponse({ status: 409, error: { detail: 'Someone else acted on this workflow first.' } })),
+      );
+      workflows.instance.and.returnValue(of(aWorkflowDetail({ status: 'Rejected' })));
+      workflows.instances.and.returnValue(of([]));
+
+      button('Approve')!.click();
+      await settle(fixture);
+
+      expect(text(fixture, '[role=alert]')).toContain('Someone else acted on this workflow first.');
+      expect(text(fixture, '#wf-detail + .badge')).toBe('Rejected');
+      expect(button('Approve')).toBeUndefined();
+      expect(button('Reject')).toBeUndefined();
+    });
   });
 
   describe('starting a workflow', () => {

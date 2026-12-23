@@ -1,5 +1,6 @@
 using Persistence;
 using EventBus;
+using Auditing;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
@@ -17,6 +18,7 @@ builder.AddNpgsqlDbContext<WorkflowDbContext>("workflow-db");
 builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
 builder.Services.AddEventBus<WorkflowDbContext>("WorkflowService", builder.Configuration);
+builder.Services.AddAuditPublisher("WorkflowService");
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>

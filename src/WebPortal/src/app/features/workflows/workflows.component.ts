@@ -1,4 +1,5 @@
 import { DatePipe } from '@angular/common';
+import { HttpErrorResponse } from '@angular/common/http';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -106,7 +107,25 @@ export class WorkflowsComponent implements OnInit {
       error: (error: unknown) => {
         this.error.set(describeHttpError(error));
         this.saving.set(false);
+
+        // Someone else decided first. Show where the workflow stands before another decision can be made: its next
+        // step may be one this user is allowed to act on but has not seen yet.
+        if (error instanceof HttpErrorResponse && error.status === 409) {
+          this.reload(current.id);
+        }
       },
+    });
+  }
+
+  /** Replaces the shown workflow with the server's current state; deciding stays off until that has arrived. */
+  private reload(id: string): void {
+    this.canDecide.set(false);
+    this.workflows.instance(id).subscribe({
+      next: (detail) => {
+        this.selected.set(detail);
+        this.loadInstances(detail.id);
+      },
+      error: (error: unknown) => this.error.set(describeHttpError(error)),
     });
   }
 

@@ -48,6 +48,7 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 ### 3. Asynchronous Workflow Engine
 - Approving a sequential workflow step updates statuses and emits RabbitMQ integration events.
 - **Listing**: `GET /api/v1/workflows/instances?status=Pending&mine=true&from=0&size=20` lists the tenant's workflows. `mine=true` keeps only pending workflows whose current step is assigned to a role the caller holds, and every row carries `canAction` (pending and the caller holds the step's role), which is what the portal uses to decide whether to offer Approve/Reject.
+- **One decision at a time**: if two people approve or reject the same workflow at the same moment, the first is saved and the other gets `409` with nothing written. Creating a template, starting a workflow, approving and rejecting are recorded in the audit trail, in the same save as the change itself.
 - **Notification Routing**: Resolves events and dispatches database alerts, simulated emails (via **Mailpit**), or mock Slack hooks.
 
 ### 4. Search & Analytics

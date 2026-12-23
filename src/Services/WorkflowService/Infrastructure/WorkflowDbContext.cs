@@ -50,6 +50,7 @@ public class WorkflowDbContext : DbContext
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).ValueGeneratedNever();
             entity.ToTable("WorkflowInstances");
+            entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
 
             entity.HasOne(x => x.WorkflowTemplate)
                 .WithMany()
@@ -68,5 +69,30 @@ public class WorkflowDbContext : DbContext
                 .HasForeignKey(x => x.WorkflowInstanceId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
+    }
+
+    // The parameterless SaveChanges and SaveChangesAsync overloads call these two, so every save passes through here.
+
+    /// <inheritdoc />
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        RenewConcurrencyStamps();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    /// <inheritdoc />
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        RenewConcurrencyStamps();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    // Done here rather than in each handler, so a new way of changing an instance cannot forget it.
+    private void RenewConcurrencyStamps()
+    {
+        foreach (var entry in ChangeTracker.Entries<WorkflowInstance>().Where(e => e.State == EntityState.Modified))
+        {
+            entry.Entity.ConcurrencyStamp = Guid.NewGuid();
+        }
     }
 }
