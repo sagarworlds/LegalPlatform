@@ -1,0 +1,183 @@
+name: E2E
+
+# Starts the real stack with the Aspire AppHost (PostgreSQL, RabbitMQ, S3 storage, Elasticsearch, Mailpit, every service and the
+# YARP gateway) and drives the portal against it in a browser. See tests/e2e/README.md.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [master]
+  schedule:
+    # Weekly: the container images behind the AppHost can change without a commit here.
+    - cron: '47 5 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  browser:
+    name: Browser scenario on the real stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the SDK pinned in global.json
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            src/WebPortal/package-lock.json
+            tests/e2e/package-lock.json
+
+      - name: Build the portal (development configuration, which calls the gateway on localhost:5000)
+        working-directory: src/WebPortal
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build -- --configuration development
+
+      - name: Install the scenario and its browser
+        working-directory: tests/e2e
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Create the development HTTPS certificate the services' launch profiles expect
+        run: dotnet dev-certs https
+
+      - name: Start the stack (Aspire AppHost)
+        env:
+          ASPNETCORE_ENVIRONMENT: Development
+          DOTNET_ENVIRONMENT: Development
+          ASPNETCORE_URLS: http://localhost:15000
+          DOTNET_DASHBOARD_OTLP_ENDPOINT_URL: http://localhost:18889
+          DOTNET_RESOURCE_SERVICE_ENDPOINT_URL: http://localhost:18890
+          ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL: http://localhost:18889
+          ASPIRE_RESOURCE_SERVICE_ENDPOINT_URL: http://localhost:18890
+          ASPIRE_ALLOW_UNSECURED_TRANSPORT: 'true'
+          DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: 'true'
+          PgAdmin__Enabled: 'false'
+          Gateway__PermitLimit: '2000'
+          # Shows what each resource is waiting for and whether its health checks pass.
+          Logging__LogLevel__Aspire.Hosting.ApplicationModel: Debug
+          Logging__LogLevel__Microsoft.Extensions.Diagnostics.HealthChecks: Information
+          # Aspire's orchestrator writes why a container could not be created (a withdrawn image, say) only to these logs.
+          DCP_DIAGNOSTICS_LOG_FOLDER: ${{ runner.temp }}/dcp
+          DCP_DIAGNOSTICS_LOG_LEVEL: debug
+        run: |
+          nohup dotnet run --project src/AppHost --no-launch-profile > "$RUNNER_TEMP/apphost.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/apphost.pid"
+
+      - name: Wait for the whole stack
+        env:
+          E2E_STACK_TIMEOUT_MS: '900000'
+        run: |
+          E2E_STACK_PID="$(cat "$RUNNER_TEMP/apphost.pid")" E2E_STACK_LOG="$RUNNER_TEMP/apphost.log" node tests/e2e/wait.js || {
+            echo '--- end of the AppHost log'
+            tail -n 80 "$RUNNER_TEMP/apphost.log"
+            exit 1
+          }
+
+      - name: Serve the portal
+        run: |
+          nohup node tests/e2e/serve-portal.js > "$RUNNER_TEMP/portal.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -sf -o /dev/null http://localhost:4200 && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/portal.log"
+          exit 1
+
+      - name: Run the browser scenario
+        working-directory: tests/e2e
+        env:
+          E2E_OUT_DIR: ${{ runner.temp }}/e2e-out
+        run: npm test
+
+      - name: Collect logs
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          out="$RUNNER_TEMP/diagnostics"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/apphost.log" "$RUNNER_TEMP/portal.log" "$out/" 2>/dev/null || true
+          docker ps -a --format '{{.Names}}  {{.Image}}  {{.Status}}' | tee "$out/containers.txt" || true
+          docker images --format '{{.Repository}}:{{.Tag}}  {{.Digest}}  {{.Size}}' | tee "$out/images.txt" || true
+          for id in $(docker ps -aq); do
+            name=$(docker inspect -f '{{.Name}}' "$id" | tr -d '/')
+            docker logs "$id" > "$out/container-$name.log" 2>&1 || true
+          done
+          # Aspire keeps each service's console output in its own session directory under /tmp. Sockets are left out.
+          find /tmp/aspire* -type f -exec cp --parents {} "$out/" \; 2>/dev/null || true
+          cp -r "$RUNNER_TEMP/dcp" "$out/" 2>/dev/null || true
+
+          # The job log is readable through the API even where the artifact store is not, so print the essentials on failure.
+          if [ "$JOB_STATUS" != "success" ]; then
+            echo '=== service processes'
+            ps -eo pid,args | grep -E 'Service(\.dll)?|Gateway(\.dll)?' | grep -v grep | cut -c1-200 || true
+            echo '=== direct answers of each service port (/alive)'
+            for port in 64126 64129 64127 64573 64571 49682 49680 63138 63162 63954 5000; do
+              echo "$port: $(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://localhost:$port/alive")"
+            done
+            echo "object storage health: $(curl -s -m 3 -o /dev/null -w '%{http_code}' http://localhost:9000/health)"
+            echo '=== AppHost log: waiting, health and errors'
+            grep -iE 'wait|health|fail|error|exception|unhealthy|documentservice' "$out/apphost.log" | tail -n 60 | cut -c1-240 || true
+            echo '=== end of the AppHost log'
+            tail -n 30 "$out/apphost.log" | cut -c1-240 || true
+            echo '=== files Aspire wrote'
+            find /tmp/aspire* -type f 2>/dev/null | head -60 || true
+            echo '=== why a container could not be created'
+            grep -h '"msg":"Could not create the container"' "$RUNNER_TEMP"/dcp/*.log 2>/dev/null \
+              | sed -E 's/.*"error":"//; s/"[,}].*$//; s/\\n/\n/g' \
+              | grep -iE 'unable to find|error response|denied|not found|unknown' | grep -v 'No such container' \
+              | sort -u | cut -c1-300 | head -20 || true
+            echo '=== errors in service output'
+            find /tmp/aspire* -type f -size -3M 2>/dev/null | while read -r file; do
+              if grep -qiE 'unhandled|exception|crit:|fail:' "$file"; then
+                echo "--- $file"
+                grep -iE -A6 'unhandled|exception|crit:|fail:' "$file" | head -30 | cut -c1-240
+              fi
+            done
+            echo '=== documentservice output'
+            find /tmp/aspire* -type f -iname '*documentservice*' 2>/dev/null | while read -r file; do
+              echo "--- $file"
+              tail -n 25 "$file" | cut -c1-240
+            done
+            echo '=== container logs (last lines)'
+            for file in "$out"/container-*.log; do
+              echo "--- $file"
+              tail -n 12 "$file" | cut -c1-240
+            done
+          fi
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: |
+            ${{ runner.temp }}/e2e-out
+            ${{ runner.temp }}/diagnostics
+          if-no-files-found: ignore
+
+      - name: Stop the stack
+        if: always()
+        run: kill "$(cat "$RUNNER_TEMP/apphost.pid")" 2>/dev/null || true

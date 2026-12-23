@@ -18,7 +18,7 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
     |                   |                  |                  |                   |
   IdentityService    CaseService       DocumentService    WorkflowService      AuditService
     |                   |                  |                  |                   |
-  Identity DB         Case DB          Document DB + MinIO   Workflow DB         Audit DB
+  Identity DB         Case DB          Document DB + S3      Workflow DB         Audit DB
     |                   |                  |                  |                   |
     +-------------------+------------------+------------------+-------------------+
                                            |
@@ -42,7 +42,7 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 - **Zero-Trust JWT**: Microservices decode and validate JWT signatures locally using a shared cryptographical secret.
 
 ### 2. Document & Case Management
-- **Hybrid Versioning**: DB metadata matches PostgreSQL while physical files store immutably in a local S3-compatible **MinIO** container. `GET /api/v1/documents?from=0&size=20` lists the tenant's documents (newest first, `size` capped at 100), each with its current version; `GET /api/v1/documents/{id}/versions` lists a document's history.
+- **Hybrid Versioning**: DB metadata matches PostgreSQL while physical files store immutably in a local S3-compatible container (the Versity S3 Gateway; MinIO no longer publishes images). `GET /api/v1/documents?from=0&size=20` lists the tenant's documents (newest first, `size` capped at 100), each with its current version; `GET /api/v1/documents/{id}/versions` lists a document's history.
 - **Timeline Forensics**: Cases maintain a chronological note feed capturing legal actions with user stamps.
 
 ### 3. Asynchronous Workflow Engine
@@ -159,7 +159,7 @@ Each service checks its settings when it starts and stops with a message naming 
 
 ### Prerequisites
 - **Node.js**: v20.x installed.
-- **Docker / Podman**: Required for hosting .NET Aspire containers (PostgreSQL, Redis, RabbitMQ, MinIO, Mailpit, Elasticsearch).
+- **Docker / Podman**: Required for hosting .NET Aspire containers (PostgreSQL, Redis, RabbitMQ, Versity S3 Gateway, Mailpit, Elasticsearch).
 - **.NET SDK**: .NET 10 installed.
 
 ### Step 1: Run the Backend Orchestrator
