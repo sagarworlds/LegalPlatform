@@ -1,10 +1,13 @@
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.IdentityModel.Tokens;
 using IdentityService.Domain;
 using IdentityService.Infrastructure;
 using IdentityService.Models;
@@ -132,23 +135,26 @@ public static class IdentityEndpoints
             || (context.IsInRole(Roles.OrganizationAdmin) && context.TenantId == organizationId);
     }
 
-    private static async Task<IResult> LoginAsync(
+    internal static async Task<IResult> LoginAsync(
         LoginRequest request,
         HttpContext httpContext,
+        IPasswordSignIn passwordSignIn,
         UserManager<ApplicationUser> userManager,
         IdentityDbContext dbContext,
         ITokenService tokenService,
-        IAuditPublisher audit)
+        IAuditPublisher audit,
+        ILoggerFactory loggerFactory)
     {
-        var user = await userManager.FindByEmailAsync(request.Email);
-        if (user == null || !await userManager.CheckPasswordAsync(user, request.Password))
+        var (user, refusal) = await passwordSignIn.SignInAsync(request.Email, request.Password);
+        if (user is null)
         {
             await audit.PublishAsync(httpContext, new AuditEntry(Guid.Empty, Guid.Empty, "User",
                 EntityId: "LoginFailed", Action: "Login",
-                NewValues: $"Email: {request.Email}",
+                NewValues: $"Email: {request.Email}, Reason: {refusal}",
                 Success: false));
             await dbContext.SaveChangesAsync();
 
+            // One answer for an unknown account, a wrong password and a locked account, so a caller cannot tell which it was.
             return Results.Unauthorized();
         }
 
@@ -156,9 +162,16 @@ public static class IdentityEndpoints
         var accessToken = tokenService.GenerateAccessToken(user, roles);
         var refreshToken = tokenService.GenerateRefreshToken();
 
-        user.RefreshToken = refreshToken;
-        user.RefreshTokenExpiryTime = DateTime.UtcNow.AddDays(7);
-        await userManager.UpdateAsync(user);
+        var stored = await StoreNewSessionAsync(userManager, dbContext, user, refreshToken);
+        if (!stored.Succeeded)
+        {
+            // Handing out a refresh token that was not stored would look like a sign-in and then fail at the first refresh.
+            LogNotStored(loggerFactory, user.Id, stored);
+            return Results.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "Sign-in collided with another change",
+                detail: "Please sign in again.");
+        }
 
         await audit.PublishAsync(httpContext, new AuditEntry(user.OrganizationId ?? Guid.Empty, user.Id, "User",
             EntityId: user.Id.ToString(), Action: "Login",
@@ -168,46 +181,100 @@ public static class IdentityEndpoints
         return Results.Ok(new AuthResponse(accessToken, refreshToken, DateTime.UtcNow.AddMinutes(60)));
     }
 
-    private static async Task<IResult> RefreshTokenAsync(
+    internal static async Task<IResult> RefreshTokenAsync(
         RefreshTokenRequest request,
         HttpContext httpContext,
         UserManager<ApplicationUser> userManager,
         IdentityDbContext dbContext,
         ITokenService tokenService,
-        IAuditPublisher audit)
+        IAuditPublisher audit,
+        ILoggerFactory loggerFactory)
     {
+        // Both are needed. A missing refresh token must never "match" an account that has none stored.
+        if (string.IsNullOrWhiteSpace(request.AccessToken) || string.IsNullOrWhiteSpace(request.RefreshToken))
+        {
+            return InvalidSession();
+        }
+
+        string? userId;
         try
         {
-            var principal = tokenService.GetPrincipalFromExpiredToken(request.AccessToken);
-            var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (string.IsNullOrEmpty(userId))
-            {
-                return Results.BadRequest(new { Message = "Invalid access token." });
-            }
-
-            var user = await userManager.FindByIdAsync(userId);
-            if (user == null || user.RefreshToken != request.RefreshToken || user.RefreshTokenExpiryTime <= DateTime.UtcNow)
-            {
-                return Results.BadRequest(new { Message = "Invalid refresh token or session expired." });
-            }
-
-            var roles = await userManager.GetRolesAsync(user);
-            var newAccessToken = tokenService.GenerateAccessToken(user, roles);
-            var newRefreshToken = tokenService.GenerateRefreshToken();
-
-            user.RefreshToken = newRefreshToken;
-            await userManager.UpdateAsync(user);
-
-            await audit.PublishAsync(httpContext, new AuditEntry(user.OrganizationId ?? Guid.Empty, user.Id, "User",
-                EntityId: user.Id.ToString(), Action: "RefreshToken",
-                NewValues: $"Email: {user.Email}"));
-            await dbContext.SaveChangesAsync();
-
-            return Results.Ok(new AuthResponse(newAccessToken, newRefreshToken, DateTime.UtcNow.AddMinutes(60)));
+            userId = tokenService.GetPrincipalFromExpiredToken(request.AccessToken).FindFirstValue(ClaimTypes.NameIdentifier);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is SecurityTokenException or ArgumentException)
         {
-            return Results.BadRequest(new { Message = ex.Message });
+            // The reason stays in the log: the library's messages describe how tokens are checked.
+            loggerFactory.CreateLogger(typeof(IdentityEndpoints).FullName!)
+                .LogWarning(ex, "Refused a session refresh: the access token is not one this service issued.");
+            return InvalidSession();
+        }
+
+        var user = string.IsNullOrEmpty(userId) ? null : await userManager.FindByIdAsync(userId);
+        if (user is null || !HoldsRefreshToken(user, request.RefreshToken))
+        {
+            return InvalidSession();
+        }
+
+        var roles = await userManager.GetRolesAsync(user);
+        var newAccessToken = tokenService.GenerateAccessToken(user, roles);
+        var newRefreshToken = tokenService.GenerateRefreshToken();
+
+        // The expiry set at sign-in is kept, so a session still ends a week after the password was last typed.
+        user.RefreshToken = newRefreshToken;
+        var stored = await userManager.UpdateAsync(user);
+        if (!stored.Succeeded)
+        {
+            // Most likely another refresh with the same token got there first. A refresh token works once.
+            LogNotStored(loggerFactory, user.Id, stored);
+            return InvalidSession();
+        }
+
+        await audit.PublishAsync(httpContext, new AuditEntry(user.OrganizationId ?? Guid.Empty, user.Id, "User",
+            EntityId: user.Id.ToString(), Action: "RefreshToken",
+            NewValues: $"Email: {user.Email}"));
+        await dbContext.SaveChangesAsync();
+
+        return Results.Ok(new AuthResponse(newAccessToken, newRefreshToken, DateTime.UtcNow.AddMinutes(60)));
+    }
+
+    /// <summary>Stores a new session on the account, over whatever another request wrote in the meantime.</summary>
+    /// <remarks>
+    /// For sign-in only, where the password has just been checked, so two sign-ins at the same moment both succeed.
+    /// A refresh must not retry like this: the token it presented may be the one the other request just used up.
+    /// </remarks>
+    private static async Task<IdentityResult> StoreNewSessionAsync(
+        UserManager<ApplicationUser> userManager,
+        IdentityDbContext dbContext,
+        ApplicationUser user,
+        string refreshToken)
+    {
+        // Bounded so that an account which keeps changing cannot hold the request for ever.
+        const int maxWrites = 10;
+
+        for (var write = 1; ; write++)
+        {
+            user.RefreshToken = refreshToken;
+            user.RefreshTokenExpiryTime = DateTime.UtcNow.AddDays(7);
+            var result = await userManager.UpdateAsync(user);
+            if (result.Succeeded || write == maxWrites || !result.IsConcurrencyFailure())
+            {
+                return result;
+            }
+
+            await dbContext.Entry(user).ReloadAsync();
         }
     }
+
+    private static IResult InvalidSession() => Results.BadRequest(new { Message = "Invalid refresh token or session expired." });
+
+    private static bool HoldsRefreshToken(ApplicationUser user, string presented) =>
+        !string.IsNullOrEmpty(user.RefreshToken)
+        // False when there is no expiry at all.
+        && user.RefreshTokenExpiryTime > DateTime.UtcNow
+        // Takes the same time wherever the first difference is, so the stored token cannot be found piece by piece.
+        && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(user.RefreshToken), Encoding.UTF8.GetBytes(presented));
+
+    private static void LogNotStored(ILoggerFactory loggerFactory, Guid userId, IdentityResult result) =>
+        loggerFactory.CreateLogger(typeof(IdentityEndpoints).FullName!).LogWarning(
+            "Could not store the session of user {UserId}: {Errors}", userId, string.Join("; ", result.Errors.Select(e => e.Description)));
 }

@@ -19,14 +19,7 @@ builder.AddServiceDefaults();
 // PostgreSQL Database integration via Aspire resource connection
 builder.AddNpgsqlDbContext<IdentityDbContext>("identity-db");
 
-builder.Services.AddIdentity<ApplicationUser, ApplicationRole>(options =>
-{
-    options.Password.RequireDigit = false;
-    options.Password.RequireLowercase = false;
-    options.Password.RequireNonAlphanumeric = false;
-    options.Password.RequireUppercase = false;
-    options.Password.RequiredLength = 6;
-})
+builder.Services.AddIdentity<ApplicationUser, ApplicationRole>(IdentityRules.Apply)
     .AddEntityFrameworkStores<IdentityDbContext>()
     .AddDefaultTokenProviders();
 
@@ -35,6 +28,7 @@ builder.Services.AddIdentity<ApplicationUser, ApplicationRole>(options =>
 builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
 builder.Services.AddScoped<ITokenService, TokenService>();
+builder.Services.AddScoped<IPasswordSignIn, PasswordSignIn>();
 builder.Services.AddScoped<IIdentityDataSeeder, IdentityDataSeeder>();
 
 builder.Services.AddEventBus<IdentityDbContext>("IdentityService", builder.Configuration);
