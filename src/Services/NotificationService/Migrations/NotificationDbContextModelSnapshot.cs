@@ -236,6 +236,8 @@ namespace NotificationService.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("TenantId", "CreatedDate");
+
                     b.ToTable("Notifications", (string)null);
                 });
 

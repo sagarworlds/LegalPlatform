@@ -14,7 +14,7 @@ describe('DocumentsComponent', () => {
   let downloader: jasmine.SpyObj<FileDownloader>;
 
   async function create(documents = [aDocument()], role = 'Attorney') {
-    api = jasmine.createSpyObj<DocumentsApi>('DocumentsApi', ['list', 'versions', 'upload', 'uploadVersion', 'download']);
+    api = jasmine.createSpyObj<DocumentsApi>('DocumentsApi', ['list', 'get', 'versions', 'upload', 'uploadVersion', 'download']);
     api.list.and.returnValue(of(documents));
     api.versions.and.returnValue(of([aVersion({ versionNumber: 2, fileName: 'nda-v2.pdf', isCurrent: true }), aVersion({ versionId: 'v0', versionNumber: 1, isCurrent: false })]));
     downloader = jasmine.createSpyObj<FileDownloader>('FileDownloader', ['save']);
@@ -140,11 +140,12 @@ describe('DocumentsComponent', () => {
   });
 
   describe('new version', () => {
-    it('uploads the file with the change comment and reloads the document', async () => {
+    it('uploads the file with the change comment and reads only that document again', async () => {
       await create();
       click(fixture, '[data-testid=document-row]');
       await settle(fixture);
       api.uploadVersion.and.returnValue(of({ documentId: 'doc-1', versionId: 'v3', message: 'ok' }));
+      api.get.and.returnValue(of(aDocument({ currentVersion: aVersion({ versionNumber: 3 }) })));
       const file = pdf();
       chooseFile(fixture, '#version-file', file);
       await setValue(fixture, '#version-comment', ' Fixed clause 4 ');
@@ -153,7 +154,9 @@ describe('DocumentsComponent', () => {
       await settle(fixture);
 
       expect(api.uploadVersion).toHaveBeenCalledOnceWith('doc-1', file, 'Fixed clause 4');
-      expect(api.list).toHaveBeenCalledTimes(2);
+      expect(api.get).toHaveBeenCalledOnceWith('doc-1');
+      expect(api.list).toHaveBeenCalledTimes(1);
+      expect(text(fixture, '[data-testid=document-row]')).toContain('v3');
       expect((fixture.nativeElement.querySelector('#version-comment') as HTMLInputElement).value).toBe('');
     });
 

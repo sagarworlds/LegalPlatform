@@ -4,6 +4,7 @@ using CaseService.Infrastructure;
 using Contracts;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using ServiceDefaults.Paging;
 using ServiceDefaults.Security;
 using ServiceEndpoints.Tests.Support;
 using Xunit;
@@ -49,10 +50,10 @@ public class CaseEndpointsTests : IDisposable
         return await TestHttp.ExecuteAsync(await CaseEndpoints.GetCaseDetailsAsync(id, user, db));
     }
 
-    private async Task<IEnumerable<string?>> ListedNumbersAsync(UserContext user)
+    private async Task<IEnumerable<string?>> ListedNumbersAsync(UserContext user, int? from = null, int? size = null)
     {
         using var db = _database.NewContext();
-        var response = await TestHttp.ExecuteAsync(await CaseEndpoints.ListCasesAsync(user, db));
+        var response = await TestHttp.ExecuteAsync(await CaseEndpoints.ListCasesAsync(from, size, user, db));
         return response.Json.EnumerateArray().Select(c => c.GetProperty("caseNumber").GetString()).ToList();
     }
 
@@ -144,6 +145,41 @@ public class CaseEndpointsTests : IDisposable
         duplicate.StatusCode.Should().Be(400);
     }
 
+    [Theory]
+    [InlineData("case-1")]
+    [InlineData(" Case-1 ")]
+    public async Task A_case_number_that_differs_only_by_letter_case_or_spaces_is_the_same_number(string number)
+    {
+        (await CreateAsync(TenantA, "CASE-1")).StatusCode.Should().Be(201);
+
+        (await CreateAsync(TenantA, number)).StatusCode.Should().Be(400);
+    }
+
+    [Fact]
+    public async Task The_list_comes_in_pages_newest_first()
+    {
+        foreach (var number in new[] { "OLDEST", "MIDDLE", "NEWEST" })
+        {
+            await CreateAsync(TenantA, number);
+        }
+
+        var user = TestUsers.Create(TenantA, Roles.Attorney);
+
+        (await ListedNumbersAsync(user, size: 2)).Should().Equal("NEWEST", "MIDDLE");
+        (await ListedNumbersAsync(user, from: 2, size: 2)).Should().Equal("OLDEST");
+    }
+
+    [Fact]
+    public async Task A_list_without_a_size_returns_at_most_one_page()
+    {
+        for (var i = 0; i <= PageRequest.DefaultSize; i++)
+        {
+            await CreateAsync(TenantA, $"CASE-{i}");
+        }
+
+        (await ListedNumbersAsync(TestUsers.Create(TenantA, Roles.Attorney))).Should().HaveCount(PageRequest.DefaultSize);
+    }
+
     [Fact]
     public async Task Another_tenants_case_is_not_found()
     {
@@ -164,7 +200,7 @@ public class CaseEndpointsTests : IDisposable
         await CreateAsync(TenantB, "B-1");
 
         using var db = _database.NewContext();
-        var response = await TestHttp.ExecuteAsync(await CaseEndpoints.ListCasesAsync(TestUsers.Create(TenantA, Roles.Attorney), db));
+        var response = await TestHttp.ExecuteAsync(await CaseEndpoints.ListCasesAsync(null, null, TestUsers.Create(TenantA, Roles.Attorney), db));
 
         response.Json.GetArrayLength().Should().Be(1);
         response.Json[0].GetProperty("caseNumber").GetString().Should().Be("A-1");
@@ -228,6 +264,6 @@ public class CaseEndpointsTests : IDisposable
         var index = db.Model.FindEntityType(typeof(CaseService.Domain.Case))!
             .GetIndexes().Single(i => i.IsUnique);
 
-        index.Properties.Select(p => p.Name).Should().Equal(nameof(CaseService.Domain.Case.TenantId), nameof(CaseService.Domain.Case.CaseNumber));
+        index.Properties.Select(p => p.Name).Should().Equal(nameof(CaseService.Domain.Case.TenantId), nameof(CaseService.Domain.Case.NormalizedCaseNumber));
     }
 }

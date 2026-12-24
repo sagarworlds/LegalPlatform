@@ -32,6 +32,9 @@ describe('API services', () => {
       api.list().subscribe();
       expect(http.expectOne(`${GW}/api/v1/cases`).request.method).toBe('GET');
 
+      api.list(40, 20).subscribe();
+      expect(http.expectOne(`${GW}/api/v1/cases?from=40&size=20`).request.method).toBe('GET');
+
       api.get('c1').subscribe();
       expect(http.expectOne(`${GW}/api/v1/cases/c1`).request.method).toBe('GET');
 
@@ -220,6 +223,12 @@ describe('API services', () => {
 
       api.list().subscribe();
       http.expectOne(`${GW}/api/v1/notifications`);
+
+      api.list(20, 20).subscribe();
+      http.expectOne(`${GW}/api/v1/notifications?from=20&size=20`);
+
+      api.unreadCount().subscribe();
+      http.expectOne(`${GW}/api/v1/notifications/unread-count`);
 
       api.markRead('n1').subscribe();
       const request = http.expectOne(`${GW}/api/v1/notifications/n1/read`);

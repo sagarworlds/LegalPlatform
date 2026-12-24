@@ -28,7 +28,7 @@ public sealed class NotificationEndpointsTests : IDisposable
     private async Task<IEnumerable<string?>> SubjectsAsync(UserContext user)
     {
         using var db = _database.NewContext();
-        var response = await TestHttp.ExecuteAsync(await NotificationEndpoints.GetNotificationsAsync(user, db));
+        var response = await TestHttp.ExecuteAsync(await NotificationEndpoints.GetNotificationsAsync(null, null, user, db));
         return response.Json.EnumerateArray().Select(n => n.GetProperty("subject").GetString()).ToList();
     }
 
@@ -63,6 +63,44 @@ public sealed class NotificationEndpointsTests : IDisposable
 
         (await SubjectsAsync(user)).Should().Equal("Yours");
         (await MarkReadAsync(user, internalNotice)).Should().Be(404);
+    }
+
+    private async Task<int> UnreadCountAsync(UserContext user)
+    {
+        using var db = _database.NewContext();
+        var response = await TestHttp.ExecuteAsync(await NotificationEndpoints.GetUnreadCountAsync(user, db));
+        return response.Json.GetProperty("count").GetInt32();
+    }
+
+    [Fact]
+    public async Task The_list_comes_in_pages_newest_first()
+    {
+        var user = TestUsers.Create(Tenant, Roles.Attorney);
+        foreach (var subject in new[] { "Oldest", "Middle", "Newest" })
+        {
+            await AddAsync(user.UserId, subject);
+        }
+
+        using var db = _database.NewContext();
+        var second = await TestHttp.ExecuteAsync(await NotificationEndpoints.GetNotificationsAsync(2, 2, user, db));
+
+        second.Json.EnumerateArray().Select(n => n.GetProperty("subject").GetString()).Should().Equal("Oldest");
+    }
+
+    [Fact]
+    public async Task The_unread_count_covers_every_page_and_only_what_the_caller_may_see()
+    {
+        var client = TestUsers.Create(Tenant, Roles.Client);
+        for (var i = 0; i < 25; i++)
+        {
+            await AddAsync(client.UserId, $"Yours {i}");
+        }
+
+        await AddAsync(Guid.Empty, "Internal");
+        await AddAsync(Guid.NewGuid(), "Someone else's");
+        await MarkReadAsync(client, await AddAsync(client.UserId, "Already read"));
+
+        (await UnreadCountAsync(client)).Should().Be(25);
     }
 
     [Fact]

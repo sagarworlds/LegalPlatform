@@ -23,7 +23,7 @@ public class OrganizationDbContext : DbContext
         {
             entity.HasKey(x => x.Id);
             entity.ToTable("Organizations");
-            entity.HasIndex(x => x.TenantId).IsUnique();
+            entity.HasIndex(x => x.NormalizedTenantId).IsUnique();
         });
     }
 }

@@ -38,7 +38,8 @@ public static class OrganizationEndpoints
         IEventBus eventBus,
         IAuditPublisher audit)
     {
-        var exists = await dbContext.Organizations.AnyAsync(x => x.TenantId == request.TenantId);
+        var normalizedTenantId = Organization.NormalizeTenantId(request.TenantId);
+        var exists = await dbContext.Organizations.AnyAsync(x => x.NormalizedTenantId == normalizedTenantId);
         if (exists)
         {
             return Results.BadRequest(new { Message = $"Tenant ID {request.TenantId} is already in use." });

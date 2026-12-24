@@ -47,6 +47,7 @@ public sealed class RoleAccessTests : IClassFixture<ServiceHostFixture>
         ("Workflow", "POST", "/api/v1/workflows/instances/{id:guid}/approve", StaffAndCompliance),
         ("Workflow", "POST", "/api/v1/workflows/instances/{id:guid}/reject", StaffAndCompliance),
         ("Notification", "GET", "/api/v1/notifications", Everyone),
+        ("Notification", "GET", "/api/v1/notifications/unread-count", Everyone),
         ("Notification", "POST", "/api/v1/notifications/{id:guid}/read", Everyone),
         ("Reporting", "GET", "/api/v1/reports/dashboard", StaffAndCompliance),
         ("Search", "GET", "/api/v1/search", StaffComplianceAndClients),

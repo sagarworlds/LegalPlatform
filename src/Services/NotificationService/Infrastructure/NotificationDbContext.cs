@@ -23,6 +23,9 @@ public class NotificationDbContext : DbContext
         {
             entity.HasKey(x => x.Id);
             entity.ToTable("Notifications");
+
+            // The list and the unread count: one organization's notices, newest first.
+            entity.HasIndex(x => new { x.TenantId, x.CreatedDate });
         });
     }
 }

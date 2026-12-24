@@ -38,6 +38,21 @@ public class OrganizationEndpointsTests : IDisposable
         return response.Json.GetProperty("id").GetGuid();
     }
 
+    [Theory]
+    [InlineData("ACME")]
+    [InlineData(" Acme ")]
+    public async Task A_tenant_id_that_differs_only_by_letter_case_or_spaces_is_already_in_use(string tenantId)
+    {
+        await CreateOrganizationAsync("acme");
+
+        using var db = _database.NewContext();
+        var result = await OrganizationEndpoints.CreateOrganizationAsync(
+            new OrganizationEndpoints.CreateOrganizationRequest("Another", tenantId, "other.com"),
+            _platformAdmin, TestHttp.NewContext(), db, _bus, TestAudit.For(_bus, "OrganizationService"));
+
+        (await TestHttp.ExecuteAsync(result)).StatusCode.Should().Be(400);
+    }
+
     private async Task<HttpResponseSnapshot> GetAsync(UserContext user, Guid id)
     {
         using var db = _database.NewContext();

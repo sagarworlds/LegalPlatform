@@ -50,7 +50,7 @@ namespace DocumentService.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("TenantId");
+                    b.HasIndex("TenantId", "CreatedDate");
 
                     b.ToTable("Documents", (string)null);
                 });

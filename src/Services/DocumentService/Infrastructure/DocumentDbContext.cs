@@ -28,7 +28,8 @@ public class DocumentDbContext : DbContext
             // (DbUpdateConcurrencyException) instead of an INSERT.
             entity.Property(x => x.Id).ValueGeneratedNever();
             entity.ToTable("Documents");
-            entity.HasIndex(x => x.TenantId);
+            // The list: one organization's documents, newest first. Also serves lookups by organization alone.
+            entity.HasIndex(x => new { x.TenantId, x.CreatedDate });
 
             // Computed from Versions; see Document.CurrentVersion for why it is not a foreign key.
             entity.Ignore(x => x.CurrentVersion);
