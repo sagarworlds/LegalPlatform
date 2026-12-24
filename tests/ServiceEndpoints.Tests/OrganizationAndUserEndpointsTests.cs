@@ -14,6 +14,7 @@ public class OrganizationEndpointsTests : IDisposable
 {
     private readonly FakeEventBus _bus = new();
     private readonly SqliteDatabase<OrganizationDbContext> _database;
+    private readonly UserContext _platformAdmin = TestUsers.Create(Guid.NewGuid(), Roles.SystemAdmin);
 
     public OrganizationEndpointsTests()
     {
@@ -30,7 +31,8 @@ public class OrganizationEndpointsTests : IDisposable
     {
         using var db = _database.NewContext();
         var result = await OrganizationEndpoints.CreateOrganizationAsync(
-            new OrganizationEndpoints.CreateOrganizationRequest("Acme LLP", tenantId, "acme.com"), db, _bus);
+            new OrganizationEndpoints.CreateOrganizationRequest("Acme LLP", tenantId, "acme.com"),
+            _platformAdmin, TestHttp.NewContext(), db, _bus, TestAudit.For(_bus, "OrganizationService"));
         var response = await TestHttp.ExecuteAsync(result);
         response.StatusCode.Should().Be(201, response.Body);
         return response.Json.GetProperty("id").GetGuid();
@@ -47,12 +49,24 @@ public class OrganizationEndpointsTests : IDisposable
     {
         using var db = _database.NewContext();
         var result = await OrganizationEndpoints.CreateOrganizationAsync(
-            new OrganizationEndpoints.CreateOrganizationRequest("Acme LLP", "acme", "acme.com"), db, _bus);
+            new OrganizationEndpoints.CreateOrganizationRequest("Acme LLP", "acme", "acme.com"),
+            _platformAdmin, TestHttp.NewContext(), db, _bus, TestAudit.For(_bus, "OrganizationService"));
         var response = await TestHttp.ExecuteAsync(result);
 
         response.StatusCode.Should().Be(201);
         response.Body.Should().NotContainEquivalentOf("domainEvents");
         _bus.Of<Contracts.OrganizationCreatedIntegrationEvent>().Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Creating_an_organization_is_audited_under_the_new_organization()
+    {
+        var id = await CreateOrganizationAsync();
+
+        var record = _bus.Of<Contracts.AuditLogCreatedIntegrationEvent>().Should().ContainSingle().Which;
+        record.TenantId.Should().Be(id);
+        record.UserId.Should().Be(_platformAdmin.UserId);
+        (record.EntityType, record.EntityId, record.Action).Should().Be(("Organization", id.ToString(), "Create"));
     }
 
     [Fact]
@@ -95,9 +109,19 @@ public class UserEndpointsTests : IDisposable
     private static readonly Guid OrgA = Guid.NewGuid();
     private static readonly Guid OrgB = Guid.NewGuid();
 
-    private readonly SqliteDatabase<UserDbContext> _database = new();
+    private readonly FakeEventBus _bus = new();
+    private readonly SqliteDatabase<UserDbContext> _database;
 
-    public void Dispose() => _database.Dispose();
+    public UserEndpointsTests()
+    {
+        _database = new SqliteDatabase<UserDbContext>(_bus);
+    }
+
+    public void Dispose()
+    {
+        _database.Dispose();
+        _bus.AssertNothingLeftUnsaved();
+    }
 
     private Guid AddProfile(Guid? organizationId)
     {
@@ -118,11 +142,38 @@ public class UserEndpointsTests : IDisposable
     {
         using var db = _database.NewContext();
         return await TestHttp.ExecuteAsync(await UserEndpoints.UpdateProfileAsync(
-            id, new UserEndpoints.UpdateProfileRequest("New", "Name", "555-0100", null), caller, db));
+            id, new UserEndpoints.UpdateProfileRequest("New", "Name", "555-0100", null),
+            caller, TestHttp.NewContext(), db, TestAudit.For(_bus, "UserService")));
     }
 
     private static UserContext Self(Guid id, Guid? tenant, params string[] roles) =>
         new(id, tenant ?? Guid.Empty, roles.ToHashSet(StringComparer.Ordinal));
+
+    [Fact]
+    public async Task A_profile_update_is_audited_under_the_profiles_organization_without_the_values()
+    {
+        var id = AddProfile(OrgB);
+        var admin = TestUsers.Create(OrgA, Roles.SystemAdmin);
+
+        (await UpdateAsync(admin, id)).StatusCode.Should().Be(200);
+
+        var record = _bus.Of<Contracts.AuditLogCreatedIntegrationEvent>().Should().ContainSingle().Which;
+        record.TenantId.Should().Be(OrgB);
+        record.UserId.Should().Be(admin.UserId);
+        (record.EntityType, record.EntityId, record.Action).Should().Be(("UserProfile", id.ToString(), "Update"));
+        record.NewValues.Should().Be("Changed: FirstName, LastName, PhoneNumber");
+        record.NewValues.Should().NotContain("555-0100").And.NotContain("New");
+    }
+
+    [Fact]
+    public async Task A_refused_profile_update_records_nothing()
+    {
+        var id = AddProfile(OrgA);
+
+        (await UpdateAsync(TestUsers.Create(OrgA, Roles.Attorney), id)).StatusCode.Should().Be(403);
+
+        _bus.Published.Should().BeEmpty();
+    }
 
     [Fact]
     public async Task Users_can_read_and_update_their_own_profile_even_without_an_organization()
