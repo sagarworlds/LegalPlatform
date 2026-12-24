@@ -113,7 +113,13 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
   dotnet ef migrations add AddSomething --project src/Services/CaseService --startup-project src/Services/CaseService --context CaseDbContext --output-dir Migrations
   ```
   The connection string key is the database's Aspire name (`audit-db`, `case-db`, `document-db`, `identity-db`, `notification-db`, `organization-db`, `reporting-db`, `user-db`, `workflow-db`). For Identity pass `--context IdentityService.Infrastructure.IdentityDbContext`, because ASP.NET Identity has a type with the same short name. `MigrationsTests` fails if a model changes without a migration.
-- **Upgrading existing data**: the migrations that make case numbers and tenant ids unique regardless of letter case fill the new columns from the rows already there. If two of them differ only by letter case or surrounding space, the migration fails and the service does not start: rename one of the two, then start it again.
+- **Upgrading existing data**: the migrations that make case numbers and tenant ids unique regardless of letter case fill the new columns from the rows already there. If two of them differ only by letter case or surrounding space, the migration fails, changes nothing, and the service does not start. Find such rows, rename one of each pair, then start it again:
+  ```sql
+  -- in case_db
+  SELECT "TenantId", upper(btrim("CaseNumber", E' \t\r\n')), count(*) FROM "Cases" GROUP BY 1, 2 HAVING count(*) > 1;
+  -- in organization_db
+  SELECT upper(btrim("TenantId", E' \t\r\n')), count(*) FROM "Organizations" GROUP BY 1 HAVING count(*) > 1;
+  ```
 - **Databases made by older builds**: A database created by the old `EnsureCreated` code has tables but no migration history, so the service stops at startup with a message saying so. Drop that database once and start again. (The default Aspire containers are ephemeral, so a normal restart already gives you fresh databases.)
 - **First administrator in production**: Identity always seeds the roles, but it only creates an administrator when `BootstrapAdmin` is configured, which `appsettings.Development.json` does. For the first start of a real deployment supply `BootstrapAdmin__Email` and `BootstrapAdmin__Password` (and optionally `BootstrapAdmin__OrganizationId`), then remove them.
 
