@@ -44,38 +44,40 @@
   </div>
 
   <div class="space-y-6">
-    <section class="card" aria-labelledby="start-workflow">
-      <h2 id="start-workflow" class="text-sm font-bold text-slate-200 mb-4">Start a workflow</h2>
-      <form (ngSubmit)="start()" class="space-y-3">
-        <div>
-          <label for="wf-template" class="label">Template</label>
-          <select id="wf-template" name="templateId" class="input" [(ngModel)]="templateId">
-            <option value="">Choose a template</option>
-            @for (t of templates(); track t.id) {
-              <option [value]="t.id">{{ t.name }} ({{ t.steps.length }} steps)</option>
-            }
-          </select>
-        </div>
-        <div>
-          <label for="wf-entity-type" class="label">About a</label>
-          <select id="wf-entity-type" name="entityType" class="input" [(ngModel)]="entityType" (ngModelChange)="onEntityTypeChanged()">
-            @for (type of entityTypes; track type) {
-              <option [value]="type">{{ type }}</option>
-            }
-          </select>
-        </div>
-        <div>
-          <label for="wf-entity" class="label">{{ entityType }}</label>
-          <select id="wf-entity" name="entityId" class="input" [(ngModel)]="entityId">
-            <option value="">Choose...</option>
-            @for (option of entityOptions(); track option.id) {
-              <option [value]="option.id">{{ option.label }}</option>
-            }
-          </select>
-        </div>
-        <button type="submit" class="btn-primary w-full" [disabled]="saving()">Start workflow</button>
-      </form>
-    </section>
+    @if (canStart()) {
+      <section class="card" aria-labelledby="start-workflow">
+        <h2 id="start-workflow" class="text-sm font-bold text-slate-200 mb-4">Start a workflow</h2>
+        <form (ngSubmit)="start()" class="space-y-3">
+          <div>
+            <label for="wf-template" class="label">Template</label>
+            <select id="wf-template" name="templateId" class="input" [(ngModel)]="templateId">
+              <option value="">Choose a template</option>
+              @for (t of templates(); track t.id) {
+                <option [value]="t.id">{{ t.name }} ({{ t.steps.length }} steps)</option>
+              }
+            </select>
+          </div>
+          <div>
+            <label for="wf-entity-type" class="label">About a</label>
+            <select id="wf-entity-type" name="entityType" class="input" [(ngModel)]="entityType" (ngModelChange)="onEntityTypeChanged()">
+              @for (type of entityTypes; track type) {
+                <option [value]="type">{{ type }}</option>
+              }
+            </select>
+          </div>
+          <div>
+            <label for="wf-entity" class="label">{{ entityType }}</label>
+            <select id="wf-entity" name="entityId" class="input" [(ngModel)]="entityId">
+              <option value="">Choose...</option>
+              @for (option of entityOptions(); track option.id) {
+                <option [value]="option.id">{{ option.label }}</option>
+              }
+            </select>
+          </div>
+          <button type="submit" class="btn-primary w-full" [disabled]="saving()">Start workflow</button>
+        </form>
+      </section>
+    }
 
     @if (selected(); as detail) {
       <section class="card" aria-labelledby="wf-detail">

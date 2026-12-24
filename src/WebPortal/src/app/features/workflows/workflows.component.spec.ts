@@ -43,6 +43,14 @@ describe('WorkflowsComponent', () => {
   const tab = (label: string) => all(fixture, '[role=tab]').find((t) => t.textContent?.trim() === label) as HTMLButtonElement;
   const button = (label: string) => all(fixture, 'button').find((b) => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
 
+  it('shows a compliance officer the workflows without a way to start one', async () => {
+    await create({ roles: ['ComplianceOfficer'] });
+
+    expect(all(fixture, '[data-testid=workflow-row]').length).toBeGreaterThan(0);
+    expect(fixture.nativeElement.querySelector('#start-workflow')).toBeNull();
+    expect(workflows.templates).not.toHaveBeenCalled();
+  });
+
   describe('the list', () => {
     it('starts on "My tasks" and asks the server only for workflows waiting on the user', async () => {
       await create();

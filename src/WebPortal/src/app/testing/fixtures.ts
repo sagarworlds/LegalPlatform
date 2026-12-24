@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import {
   AuditLog,
   CaseDetail,
@@ -22,6 +23,12 @@ export const aUser = (overrides: Partial<CurrentUser> = {}): CurrentUser => ({
   tenantId: GUID_B,
   roles: ['Attorney'],
   ...overrides,
+});
+
+/** The part of AuthService a component reads, for the given user. */
+export const authFor = (user: CurrentUser = aUser()) => ({
+  user: signal(user),
+  hasAnyRole: (roles: readonly string[]) => roles.some((role) => user.roles.includes(role)),
 });
 
 export const aCase = (overrides: Partial<CaseSummary> = {}): CaseSummary => ({

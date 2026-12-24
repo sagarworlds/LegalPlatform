@@ -6,8 +6,8 @@ containers, every service, and the YARP gateway, all started by the Aspire AppHo
 
 It covers signing in and out, a forced token refresh, cases, document versions with byte-for-byte downloads, a workflow from
 template to approval and rejection across two roles, the dashboard and notifications (fed through RabbitMQ), the audit trail
-with its CSV export, search against the real Elasticsearch index, tenant isolation, the welcome email in Mailpit, and a
-phone-width layout. A step fails when an assertion fails, and the run fails as well when the browser sees an error response
+with its CSV export, search against the real Elasticsearch index, tenant isolation, what a client can and cannot see, the
+welcome email in Mailpit, and a phone-width layout. A step fails when an assertion fails, and the run fails as well when the browser sees an error response
 or console error the scenario did not provoke on purpose.
 
 ## Run it locally

@@ -37,6 +37,9 @@ module.exports = {
   /** An attorney in the administrator's organization, registered through the API before the browser starts. */
   attorney: { email: 'attorney@legal.com', password: 'Attorney#Pass123', firstName: 'Ada', lastName: 'Lovelace', roles: ['Attorney'] },
 
+  /** A client of the administrator's organization, who may see only what is theirs. */
+  client: { email: 'client@legal.com', password: 'Client#Pass123', firstName: 'Clara', lastName: 'Client', roles: ['Client'] },
+
   /** A user of a different organization, used to prove one tenant cannot see another's data. */
   outsider: {
     email: 'outsider@elsewhere.example',

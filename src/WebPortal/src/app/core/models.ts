@@ -16,8 +16,6 @@ export const Roles = {
 
 export type RoleName = (typeof Roles)[keyof typeof Roles];
 
-export const AllRoles: readonly RoleName[] = Object.values(Roles);
-
 /** Roles the audit service lets read the audit trail. */
 export const AuditReaderRoles: readonly RoleName[] = [
   Roles.SystemAdmin,
@@ -25,6 +23,21 @@ export const AuditReaderRoles: readonly RoleName[] = [
   Roles.SecurityAuditor,
   Roles.OrganizationAdmin,
 ];
+
+// The four groups below mirror ServiceDefaults.Security.RecordAccess on the server. The services enforce the rules; the
+// portal uses these only to avoid offering what would be refused.
+
+/** Roles that create and change cases, documents and workflows. */
+export const StaffRoles: readonly RoleName[] = [Roles.SystemAdmin, Roles.OrganizationAdmin, Roles.Attorney, Roles.Paralegal];
+
+/** Roles that see all of their organization's records, its workflows and its dashboard. */
+export const ReviewerRoles: readonly RoleName[] = [...StaffRoles, Roles.ComplianceOfficer];
+
+/** Roles that may open cases, documents and search. A client gets only their own. */
+export const RecordReaderRoles: readonly RoleName[] = [...ReviewerRoles, Roles.Client];
+
+/** Roles that may upload documents. A client may add to their own only. */
+export const UploaderRoles: readonly RoleName[] = [...StaffRoles, Roles.Client];
 
 /** Roles that may define workflow templates. */
 export const TemplateAdminRoles: readonly RoleName[] = [Roles.SystemAdmin, Roles.OrganizationAdmin];

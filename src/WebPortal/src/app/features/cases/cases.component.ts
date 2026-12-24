@@ -1,10 +1,10 @@
 import { DatePipe } from '@angular/common';
-import { Component, inject, OnInit, signal } from '@angular/core';
+import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { CasesApi } from '../../core/api/cases.api';
 import { AuthService } from '../../core/auth.service';
 import { describeHttpError } from '../../core/http-error';
-import { CaseDetail, CaseSummary } from '../../core/models';
+import { CaseDetail, CaseSummary, StaffRoles } from '../../core/models';
 import { ErrorBannerComponent } from '../../shared/error-banner.component';
 import { ShortIdPipe } from '../../shared/short-id.pipe';
 import { isGuid } from '../../shared/validators';
@@ -19,6 +19,7 @@ export class CasesComponent implements OnInit {
   private readonly api = inject(CasesApi);
   private readonly auth = inject(AuthService);
 
+  protected readonly canChange = computed(() => this.auth.hasAnyRole(StaffRoles));
   protected readonly cases = signal<CaseSummary[]>([]);
   protected readonly selected = signal<CaseDetail | null>(null);
   protected readonly loading = signal(true);

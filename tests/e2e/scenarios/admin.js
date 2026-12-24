@@ -296,30 +296,7 @@ async function adminFlow({ page, ui, reporter, files, state }) {
   });
 
   // ---- search (real Elasticsearch) -----------------------------------------------------------------------------------
-  /**
-   * Submits the search form and returns the titles once the page shows this search's answer. The previous results stay on
-   * screen for a moment after submitting, so waiting for "a result" could read them: wait for the response to this query and
-   * then for the page to show exactly what it returned.
-   */
-  const search = async (text, type = '') => {
-    await page.selectOption('#search-type', type);
-    await page.fill('#search-text', text);
-    const [response] = await Promise.all([
-      page.waitForResponse((r) => {
-        const url = new URL(r.url());
-        return r.request().method() === 'GET' && url.pathname === '/api/v1/search' && url.searchParams.get('q') === text && (url.searchParams.get('type') ?? '') === type;
-      }),
-      page.click('button[type=submit]'),
-    ]);
-    assert.equal(response.status(), 200, `searching for "${text}" answered ${response.status()}`);
-    const titles = (await response.json()).map((item) => item.title);
-    await page.waitForFunction((expected) => {
-      const shown = [...document.querySelectorAll('[data-testid=result] h2')].map((heading) => heading.textContent.trim());
-      const saysNone = document.querySelector('[data-testid=no-results]') !== null;
-      return JSON.stringify(shown) === JSON.stringify(expected) && saysNone === (expected.length === 0);
-    }, titles);
-    return { titles, noResults: titles.length === 0 };
-  };
+  const { search } = ui;
 
   await step('search: the case is found by title, indexed from an event through RabbitMQ into Elasticsearch', async () => {
     await ui.navTo('Search');

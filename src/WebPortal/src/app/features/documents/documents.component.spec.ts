@@ -2,8 +2,9 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { DocumentsApi } from '../../core/api/documents.api';
+import { AuthService } from '../../core/auth.service';
 import { FileDownloader } from '../../core/file-downloader';
-import { aDocument, aVersion } from '../../testing/fixtures';
+import { aDocument, aUser, aVersion, authFor } from '../../testing/fixtures';
 import { all, chooseFile, click, settle, setValue, text } from '../../testing/helpers';
 import { DocumentsComponent } from './documents.component';
 
@@ -12,7 +13,7 @@ describe('DocumentsComponent', () => {
   let api: jasmine.SpyObj<DocumentsApi>;
   let downloader: jasmine.SpyObj<FileDownloader>;
 
-  async function create(documents = [aDocument()]) {
+  async function create(documents = [aDocument()], role = 'Attorney') {
     api = jasmine.createSpyObj<DocumentsApi>('DocumentsApi', ['list', 'versions', 'upload', 'uploadVersion', 'download']);
     api.list.and.returnValue(of(documents));
     api.versions.and.returnValue(of([aVersion({ versionNumber: 2, fileName: 'nda-v2.pdf', isCurrent: true }), aVersion({ versionId: 'v0', versionNumber: 1, isCurrent: false })]));
@@ -22,6 +23,7 @@ describe('DocumentsComponent', () => {
       providers: [
         { provide: DocumentsApi, useValue: api },
         { provide: FileDownloader, useValue: downloader },
+        { provide: AuthService, useValue: authFor(aUser({ roles: [role] })) },
       ],
     });
     fixture = TestBed.createComponent(DocumentsComponent);
@@ -37,6 +39,27 @@ describe('DocumentsComponent', () => {
     expect(all(fixture, '[data-testid=document-row]').length).toBe(1);
     expect(text(fixture, '[data-testid=document-row]')).toContain('NDA');
     expect(text(fixture, '[data-testid=document-row]')).toContain('v1');
+  });
+
+  it('lets a compliance officer read and download documents but not upload any', async () => {
+    await create([aDocument()], 'ComplianceOfficer');
+
+    click(fixture, '[data-testid=document-row]');
+    await settle(fixture);
+
+    expect(all(fixture, '[data-testid=versions] li').length).toBe(2);
+    expect(fixture.nativeElement.querySelector('#upload-doc')).toBeNull();
+    expect(fixture.nativeElement.querySelector('#version-file')).toBeNull();
+  });
+
+  it('lets a client upload documents and versions', async () => {
+    await create([aDocument()], 'Client');
+
+    click(fixture, '[data-testid=document-row]');
+    await settle(fixture);
+
+    expect(fixture.nativeElement.querySelector('#upload-doc')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('#version-file')).not.toBeNull();
   });
 
   it('says so when there are no documents', async () => {

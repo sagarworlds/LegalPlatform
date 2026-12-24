@@ -10,7 +10,7 @@
     @if (loading()) {
       <p class="muted">Loading...</p>
     } @else if (cases().length === 0) {
-      <p class="muted" data-testid="empty">No cases yet. Create the first one.</p>
+      <p class="muted" data-testid="empty">{{ canChange() ? 'No cases yet. Create the first one.' : 'No cases to show.' }}</p>
     }
 
     <div class="grid gap-4">
@@ -30,36 +30,38 @@
   </div>
 
   <div class="space-y-6">
-    <section class="card" aria-labelledby="new-case">
-      <h2 id="new-case" class="text-sm font-bold text-slate-200 mb-4">New case</h2>
-      <form (ngSubmit)="create()" class="space-y-3">
-        <div>
-          <label for="case-title" class="label">Title</label>
-          <input id="case-title" name="title" type="text" class="input" [(ngModel)]="title" />
-        </div>
-        <div>
-          <label for="case-number" class="label">Case number</label>
-          <input id="case-number" name="caseNumber" type="text" class="input" [(ngModel)]="caseNumber" />
-        </div>
-        <div>
-          <label for="case-description" class="label">Description</label>
-          <textarea id="case-description" name="description" class="input h-20" [(ngModel)]="description"></textarea>
-        </div>
-        <div>
-          <label for="case-deadline" class="label">Deadline (optional)</label>
-          <input id="case-deadline" name="deadline" type="date" class="input" [(ngModel)]="deadline" />
-        </div>
-        <div>
-          <label for="case-client" class="label">Client id</label>
-          <input id="case-client" name="clientId" type="text" class="input font-mono" placeholder="GUID" [(ngModel)]="clientId" />
-        </div>
-        <div>
-          <label for="case-lawyer" class="label">Assigned lawyer id</label>
-          <input id="case-lawyer" name="assignedLawyerId" type="text" class="input font-mono" [(ngModel)]="assignedLawyerId" />
-        </div>
-        <button type="submit" class="btn-primary w-full" [disabled]="saving()">Create case</button>
-      </form>
-    </section>
+    @if (canChange()) {
+      <section class="card" aria-labelledby="new-case">
+        <h2 id="new-case" class="text-sm font-bold text-slate-200 mb-4">New case</h2>
+        <form (ngSubmit)="create()" class="space-y-3">
+          <div>
+            <label for="case-title" class="label">Title</label>
+            <input id="case-title" name="title" type="text" class="input" [(ngModel)]="title" />
+          </div>
+          <div>
+            <label for="case-number" class="label">Case number</label>
+            <input id="case-number" name="caseNumber" type="text" class="input" [(ngModel)]="caseNumber" />
+          </div>
+          <div>
+            <label for="case-description" class="label">Description</label>
+            <textarea id="case-description" name="description" class="input h-20" [(ngModel)]="description"></textarea>
+          </div>
+          <div>
+            <label for="case-deadline" class="label">Deadline (optional)</label>
+            <input id="case-deadline" name="deadline" type="date" class="input" [(ngModel)]="deadline" />
+          </div>
+          <div>
+            <label for="case-client" class="label">Client id</label>
+            <input id="case-client" name="clientId" type="text" class="input font-mono" placeholder="GUID" [(ngModel)]="clientId" />
+          </div>
+          <div>
+            <label for="case-lawyer" class="label">Assigned lawyer id</label>
+            <input id="case-lawyer" name="assignedLawyerId" type="text" class="input font-mono" [(ngModel)]="assignedLawyerId" />
+          </div>
+          <button type="submit" class="btn-primary w-full" [disabled]="saving()">Create case</button>
+        </form>
+      </section>
+    }
 
     @if (selected(); as current) {
       <section class="card" aria-labelledby="timeline">
@@ -75,11 +77,13 @@
           }
         </ol>
 
-        <form (ngSubmit)="addNote()" class="flex gap-2">
-          <label for="case-note" class="sr-only">Add a note</label>
-          <input id="case-note" name="note" type="text" class="input flex-1" placeholder="Add chronological event..." [(ngModel)]="note" />
-          <button type="submit" class="btn-secondary" [disabled]="saving() || !note.trim()">Add</button>
-        </form>
+        @if (canChange()) {
+          <form (ngSubmit)="addNote()" class="flex gap-2">
+            <label for="case-note" class="sr-only">Add a note</label>
+            <input id="case-note" name="note" type="text" class="input flex-1" placeholder="Add chronological event..." [(ngModel)]="note" />
+            <button type="submit" class="btn-secondary" [disabled]="saving() || !note.trim()">Add</button>
+          </form>
+        }
       </section>
     }
   </div>
