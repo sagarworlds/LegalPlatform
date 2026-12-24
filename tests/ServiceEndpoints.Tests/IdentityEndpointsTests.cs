@@ -35,16 +35,10 @@ public sealed class IdentityHarness : IDisposable
         services.AddLogging();
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(configuration ?? []).Build());
         services.AddDbContext<IdentityDbContext>(o => o.UseSqlite(_connection));
-        services.AddIdentity<ApplicationUser, ApplicationRole>(o =>
-            {
-                o.Password.RequireDigit = false;
-                o.Password.RequireLowercase = false;
-                o.Password.RequireNonAlphanumeric = false;
-                o.Password.RequireUppercase = false;
-                o.Password.RequiredLength = 6;
-            })
+        services.AddIdentity<ApplicationUser, ApplicationRole>(IdentityRules.Apply)
             .AddEntityFrameworkStores<IdentityDbContext>();
         services.AddScoped<IdentityDataSeeder>();
+        services.AddScoped<IPasswordSignIn, PasswordSignIn>();
         Provider = services.BuildServiceProvider();
 
         using var scope = Provider.CreateScope();

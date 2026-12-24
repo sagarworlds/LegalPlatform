@@ -7,11 +7,13 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using WorkflowService.Domain;
 using WorkflowService.Infrastructure;
 using WorkflowService.Models;
 using WorkflowService.Validation;
 using EventBus.Abstractions;
+using Auditing;
 using Contracts;
 using ServiceDefaults.Paging;
 using ServiceDefaults.Security;
@@ -44,7 +46,9 @@ public static class WorkflowEndpoints
     internal static async Task<IResult> CreateTemplateAsync(
         CreateTemplateRequest request,
         UserContext user,
-        WorkflowDbContext dbContext)
+        HttpContext httpContext,
+        WorkflowDbContext dbContext,
+        IAuditPublisher audit)
     {
         var errors = CreateTemplateValidator.Validate(request);
         if (errors.Count > 0)
@@ -70,6 +74,9 @@ public static class WorkflowEndpoints
         }
 
         dbContext.Templates.Add(template);
+        await audit.PublishAsync(httpContext, AuditEntry.By(user,
+            entityType: "WorkflowTemplate", entityId: template.Id.ToString(), action: "Create",
+            newValues: $"Name: {template.Name}, Steps: {template.Steps.Count}"));
         await dbContext.SaveChangesAsync();
 
         return Results.Created($"/api/v1/workflows/templates/{template.Id}", WorkflowTemplateResponse.From(template));
@@ -148,8 +155,10 @@ public static class WorkflowEndpoints
     internal static async Task<IResult> StartWorkflowInstanceAsync(
         StartWorkflowRequest request,
         UserContext user,
+        HttpContext httpContext,
         WorkflowDbContext dbContext,
-        IEventBus eventBus)
+        IEventBus eventBus,
+        IAuditPublisher audit)
     {
         var template = await dbContext.Templates
             .Include(t => t.Steps)
@@ -194,6 +203,9 @@ public static class WorkflowEndpoints
             EntityType = request.EntityType,
             EntityId = request.EntityId
         });
+        await audit.PublishAsync(httpContext, AuditEntry.By(user,
+            entityType: "WorkflowInstance", entityId: instance.Id.ToString(), action: "Start",
+            newValues: $"Template: {template.Name}, {request.EntityType}: {request.EntityId}"));
 
         await dbContext.SaveChangesAsync();
 
@@ -226,8 +238,11 @@ public static class WorkflowEndpoints
         Guid id,
         StepActionRequest request,
         UserContext user,
+        HttpContext httpContext,
         WorkflowDbContext dbContext,
-        IEventBus eventBus)
+        IEventBus eventBus,
+        IAuditPublisher audit,
+        ILoggerFactory loggerFactory)
     {
         var (active, failure) = await TryGetActionableStepAsync(id, user, dbContext);
         if (failure is not null)
@@ -281,18 +296,25 @@ public static class WorkflowEndpoints
             });
         }
 
-        // The history row, the new state and the event are written together; see StartWorkflowInstanceAsync.
-        await dbContext.SaveChangesAsync();
+        await audit.PublishAsync(httpContext, AuditEntry.By(user,
+            entityType: "WorkflowInstance", entityId: instance.Id.ToString(), action: "Approve",
+            oldValues: $"StepOrder: {currentStep.StepOrder}, Status: Pending",
+            newValues: $"StepOrder: {instance.CurrentStepOrder}, Status: {instance.Status}"));
 
-        return Results.Ok(WorkflowInstanceResponse.From(instance));
+        // The history row, the new state, the event and the audit record are written together, or not at all.
+        return await TrySaveDecisionAsync(dbContext, instance.Id, loggerFactory)
+            ?? Results.Ok(WorkflowInstanceResponse.From(instance));
     }
 
     internal static async Task<IResult> RejectWorkflowAsync(
         Guid id,
         StepActionRequest request,
         UserContext user,
+        HttpContext httpContext,
         WorkflowDbContext dbContext,
-        IEventBus eventBus)
+        IEventBus eventBus,
+        IAuditPublisher audit,
+        ILoggerFactory loggerFactory)
     {
         var (active, failure) = await TryGetActionableStepAsync(id, user, dbContext);
         if (failure is not null)
@@ -323,10 +345,37 @@ public static class WorkflowEndpoints
             EntityType = instance.EntityType,
             EntityId = instance.EntityId
         });
+        await audit.PublishAsync(httpContext, AuditEntry.By(user,
+            entityType: "WorkflowInstance", entityId: instance.Id.ToString(), action: "Reject",
+            oldValues: $"StepOrder: {currentStep.StepOrder}, Status: Pending",
+            newValues: $"StepOrder: {instance.CurrentStepOrder}, Status: {instance.Status}"));
 
-        await dbContext.SaveChangesAsync();
+        return await TrySaveDecisionAsync(dbContext, instance.Id, loggerFactory)
+            ?? Results.Ok(WorkflowInstanceResponse.From(instance));
+    }
 
-        return Results.Ok(WorkflowInstanceResponse.From(instance));
+    /// <summary>Saves an approval or rejection, unless another decision on the same workflow was saved first.</summary>
+    /// <returns>Null when saved; otherwise a 409 result, with nothing from this request written.</returns>
+    private static async Task<IResult?> TrySaveDecisionAsync(
+        WorkflowDbContext dbContext,
+        Guid instanceId,
+        ILoggerFactory loggerFactory)
+    {
+        try
+        {
+            await dbContext.SaveChangesAsync();
+            return null;
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            loggerFactory.CreateLogger(typeof(WorkflowEndpoints).FullName!).LogWarning(ex,
+                "Refused a decision on workflow {WorkflowInstanceId}: it changed while the decision was being made.", instanceId);
+
+            return Results.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "The workflow has already changed",
+                detail: "Someone else acted on this workflow first. Reload it to see where it stands.");
+        }
     }
 
     /// <summary>

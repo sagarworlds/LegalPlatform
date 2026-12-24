@@ -227,6 +227,10 @@ namespace WorkflowService.Migrations
                     b.Property<Guid>("Id")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid>("ConcurrencyStamp")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
                     b.Property<int>("CurrentStepOrder")
                         .HasColumnType("integer");
 

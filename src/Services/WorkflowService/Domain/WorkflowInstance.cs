@@ -13,7 +13,13 @@ public class WorkflowInstance : AggregateRoot<Guid>
     public string EntityType { get; set; } = string.Empty; 
     public Guid EntityId { get; set; }
     public int CurrentStepOrder { get; set; } = 1;
-    public string Status { get; set; } = "Pending"; 
+    public string Status { get; set; } = "Pending";
+
+    /// <summary>
+    /// Renewed every time a change to the instance is saved (see <c>WorkflowDbContext</c>). Two decisions taken from the
+    /// same state carry the same old value, so only the first of them can be written.
+    /// </summary>
+    public Guid ConcurrencyStamp { get; set; } = Guid.NewGuid();
 
     public virtual ICollection<WorkflowHistory> HistoryEntries { get; set; } = new List<WorkflowHistory>();
 

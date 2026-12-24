@@ -48,6 +48,7 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 ### 3. Asynchronous Workflow Engine
 - Approving a sequential workflow step updates statuses and emits RabbitMQ integration events.
 - **Listing**: `GET /api/v1/workflows/instances?status=Pending&mine=true&from=0&size=20` lists the tenant's workflows. `mine=true` keeps only pending workflows whose current step is assigned to a role the caller holds, and every row carries `canAction` (pending and the caller holds the step's role), which is what the portal uses to decide whether to offer Approve/Reject.
+- **One decision at a time**: if two people approve or reject the same workflow at the same moment, the first is saved and the other gets `409` with nothing written. Creating a template, starting a workflow, approving and rejecting are recorded in the audit trail, in the same save as the change itself.
 - **Notification Routing**: Resolves events and dispatches database alerts, simulated emails (via **Mailpit**), or mock Slack hooks.
 
 ### 4. Search & Analytics
@@ -64,6 +65,8 @@ An enterprise-grade Legal Workflow and Document Management platform architecture
 - **One role list**: `ServiceDefaults.Security.Roles` is the single source of truth (`SystemAdmin`, `OrganizationAdmin`, `ComplianceOfficer`, `SecurityAuditor`, `Attorney`, `Paralegal`, `Client`, `User`). IdentityService seeds all of them; every service authorizes against the same constants.
 - **Tenant required**: Case, Document, Workflow, Notification, Reporting and Search require an `organizationId` claim. A token without one is answered with `403` rather than being treated as a shared "empty" tenant.
 - **Joining an organization**: Registration is open, but placing a user in an organization is not. Only a `SystemAdmin`, or an `OrganizationAdmin` of that organization, may register a user into it (`POST /api/v1/identity/register` with `organizationId`). Everyone else gets an organization-less account until a `SystemAdmin` assigns one.
+- **Sign-in lockout**: five failed sign-ins in a row pause password sign-in for the account for 15 minutes. Attempts are counted before the password is checked, so sending guesses in parallel does not get more of them checked. A locked account gets the same `401` as a wrong password (the audit trail records the real reason), it opens again by itself, and sessions already signed in keep working. The settings are in `IdentityRules`.
+- **Sessions**: a refresh token works once, and a session ends seven days after the password was last typed.
 - **Administration** (`SystemAdmin` only): `PUT /api/v1/identity/users/{id}/roles` replaces a user's roles; `PUT /api/v1/identity/users/{id}/organization` assigns an organization. Tokens already issued keep their old roles until they expire.
 - **Workflows**: Templates are private to a tenant and only `OrganizationAdmin`/`SystemAdmin` can create them. A step can only be approved or rejected by a user holding the role the step is assigned to.
 - **Organizations & users**: `POST /api/v1/organizations` is `SystemAdmin` only; members read their own organization. A user can read and update their own profile; administrators can manage profiles in their organization.
