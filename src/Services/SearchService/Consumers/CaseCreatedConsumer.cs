@@ -24,7 +24,9 @@ public class CaseCreatedConsumer : IConsumer<CaseCreatedIntegrationEvent>
             tenantId: @event.TenantId,
             title: @event.Title,
             description: $"{@event.CaseNumber}: {@event.Description}",
-            type: SearchItemTypes.Case
+            type: SearchItemTypes.Case,
+            // An event published before it carried the client has none; the case then stays hidden from clients.
+            ownerId: @event.ClientId == Guid.Empty ? null : @event.ClientId
         );
 
         await _index.IndexAsync(item, context.CancellationToken);

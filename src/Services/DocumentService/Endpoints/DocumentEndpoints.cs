@@ -25,12 +25,13 @@ public static class DocumentEndpoints
 {
     public static IEndpointRouteBuilder MapDocumentEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        // TenantMember rejects tokens without an organization claim (403) before any handler runs.
-        var group = endpoints.MapGroup("/api/v1/documents").RequireAuthorization(Policies.TenantMember);
+        // Tokens without an organization claim are rejected (403) before any handler runs, as are roles without access to
+        // documents. Clients are limited to their own (see DocumentVisibility).
+        var group = endpoints.MapGroup("/api/v1/documents").RequireAuthorization(Policies.StaffComplianceAndClients);
 
         group.MapGet("/", ListDocumentsAsync);
-        group.MapPost("/", UploadDocumentAsync).DisableAntiforgery();
-        group.MapPost("/{id:guid}/versions", UploadNewVersionAsync).DisableAntiforgery();
+        group.MapPost("/", UploadDocumentAsync).DisableAntiforgery().RequireAuthorization(Policies.StaffAndClients);
+        group.MapPost("/{id:guid}/versions", UploadNewVersionAsync).DisableAntiforgery().RequireAuthorization(Policies.StaffAndClients);
         group.MapGet("/{id:guid}/versions", GetDocumentVersionsAsync);
         group.MapGet("/{id:guid}/download", DownloadCurrentVersionAsync);
         group.MapGet("/{id:guid}/versions/{versionId:guid}/download", DownloadSpecificVersionAsync);
@@ -53,7 +54,7 @@ public static class DocumentEndpoints
         // Id breaks ties so pages stay stable when several documents share a creation time.
         var documents = await dbContext.Documents
             .AsNoTracking()
-            .Where(d => d.TenantId == user.TenantId)
+            .VisibleTo(user)
             .OrderByDescending(d => d.CreatedDate)
             .ThenBy(d => d.Id)
             .Skip(page.From)
@@ -125,7 +126,8 @@ public static class DocumentEndpoints
     {
         var document = await dbContext.Documents
             .Include(d => d.Versions)
-            .FirstOrDefaultAsync(d => d.Id == id && d.TenantId == user.TenantId);
+            .VisibleTo(user)
+            .FirstOrDefaultAsync(d => d.Id == id);
 
         if (document == null)
         {
@@ -162,7 +164,8 @@ public static class DocumentEndpoints
     {
         var versions = await dbContext.DocumentVersions
             .AsNoTracking()
-            .Where(v => v.DocumentId == id && v.Document.TenantId == user.TenantId)
+            .VisibleTo(user)
+            .Where(v => v.DocumentId == id)
             .OrderByDescending(v => v.VersionNumber)
             .ToListAsync();
 
@@ -179,7 +182,8 @@ public static class DocumentEndpoints
     {
         var version = await dbContext.DocumentVersions
             .AsNoTracking()
-            .Where(v => v.DocumentId == id && v.IsCurrent && v.Document.TenantId == user.TenantId)
+            .VisibleTo(user)
+            .Where(v => v.DocumentId == id && v.IsCurrent)
             .OrderByDescending(v => v.VersionNumber)
             .FirstOrDefaultAsync();
 
@@ -211,7 +215,8 @@ public static class DocumentEndpoints
     {
         var version = await dbContext.DocumentVersions
             .AsNoTracking()
-            .FirstOrDefaultAsync(v => v.VersionId == versionId && v.DocumentId == id && v.Document.TenantId == user.TenantId);
+            .VisibleTo(user)
+            .FirstOrDefaultAsync(v => v.VersionId == versionId && v.DocumentId == id);
 
         if (version == null)
         {
@@ -237,8 +242,9 @@ public static class DocumentEndpoints
     {
         var document = await dbContext.Documents
             .AsNoTracking()
+            .VisibleTo(user)
             .Include(d => d.Versions)
-            .FirstOrDefaultAsync(d => d.Id == id && d.TenantId == user.TenantId);
+            .FirstOrDefaultAsync(d => d.Id == id);
 
         if (document == null)
         {
@@ -254,6 +260,7 @@ public static class DocumentEndpoints
             DocumentId = document.Id,
             VersionId = version.VersionId,
             TenantId = user.TenantId,
+            OwnerId = document.OwnerId,
             Title = document.Title,
             Category = document.Category,
             FileName = version.FileName,

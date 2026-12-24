@@ -10,4 +10,7 @@ public record CaseCreatedIntegrationEvent : IntegrationEvent
     public string Title { get; init; } = string.Empty;
     public string Description { get; init; } = string.Empty;
     public string CaseNumber { get; init; } = string.Empty;
+
+    /// <summary>Who the case records as its client, so they can find it in search.</summary>
+    public Guid ClientId { get; init; }
 }

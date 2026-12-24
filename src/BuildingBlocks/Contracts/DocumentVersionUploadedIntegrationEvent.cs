@@ -15,4 +15,7 @@ public record DocumentVersionUploadedIntegrationEvent : IntegrationEvent
     public string Category { get; init; } = string.Empty;
     public string FileName { get; init; } = string.Empty;
     public int VersionNumber { get; init; }
+
+    /// <summary>Who owns the document, which is not necessarily who uploaded this version.</summary>
+    public Guid OwnerId { get; init; }
 }

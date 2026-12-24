@@ -102,6 +102,10 @@ public sealed class FakeElasticsearch : IAsyncDisposable
             IndexExists = true;
             await context.Response.WriteAsync("""{"acknowledged":true,"shards_acknowledged":true,"index":"legal-items-v1"}""");
         }
+        else if (request.Method == "PUT" && request.Path == $"{IndexPath}/_mapping")
+        {
+            await context.Response.WriteAsync("""{"acknowledged":true}""");
+        }
         else if (request.Path.StartsWith($"{IndexPath}/_doc", StringComparison.Ordinal))
         {
             context.Response.StatusCode = 201;

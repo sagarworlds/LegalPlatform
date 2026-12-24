@@ -28,7 +28,7 @@ public static class NotificationEndpoints
         NotificationDbContext dbContext)
     {
         var notifications = await dbContext.Notifications
-            .Where(n => n.TenantId == user.TenantId && (n.UserId == user.UserId || n.UserId == Guid.Empty))
+            .VisibleTo(user)
             .OrderByDescending(n => n.CreatedDate)
             .ToListAsync();
 
@@ -41,7 +41,8 @@ public static class NotificationEndpoints
         NotificationDbContext dbContext)
     {
         var notification = await dbContext.Notifications
-            .FirstOrDefaultAsync(n => n.Id == id && n.TenantId == user.TenantId && (n.UserId == user.UserId || n.UserId == Guid.Empty));
+            .VisibleTo(user)
+            .FirstOrDefaultAsync(n => n.Id == id);
 
         if (notification == null)
         {

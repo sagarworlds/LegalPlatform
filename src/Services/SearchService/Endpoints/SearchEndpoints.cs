@@ -17,8 +17,8 @@ public static class SearchEndpoints
 
     public static IEndpointRouteBuilder MapSearchEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        // TenantMember rejects tokens without an organization claim (403) before any handler runs.
-        endpoints.MapGet("/api/v1/search", SearchAsync).RequireAuthorization(Policies.TenantMember);
+        // Also rejects tokens without an organization claim (403) before any handler runs.
+        endpoints.MapGet("/api/v1/search", SearchAsync).RequireAuthorization(Policies.StaffComplianceAndClients);
         return endpoints;
     }
 
@@ -40,15 +40,17 @@ public static class SearchEndpoints
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["q"] = ["A search text is required."] });
         }
 
-        // Results are always limited to the caller's tenant by the query itself; paging is only bounded here
-        // so one request cannot ask the cluster for an unbounded result set.
+        // Results are always limited to the caller's tenant by the query itself, and for a client to what they own,
+        // so search never shows more than the other services would. Paging is only bounded here so one request cannot
+        // ask the cluster for an unbounded result set.
         var page = PageRequest.Of(from, size, DefaultPageSize, MaxPageSize);
         var query = new SearchQuery(
             user.TenantId,
             q.Trim(),
             string.IsNullOrWhiteSpace(type) ? null : type,
             page.From,
-            page.Size);
+            page.Size,
+            OwnerId: user.SeesAllRecords() ? null : user.UserId);
 
         try
         {
