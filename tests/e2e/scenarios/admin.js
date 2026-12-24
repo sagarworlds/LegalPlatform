@@ -337,7 +337,9 @@ async function adminFlow({ page, ui, reporter, files, state }) {
   await step('refresh: a 401 on one call triggers a real refresh (which rotates the refresh token) and the call is retried', async () => {
     const before = await page.evaluate(() => sessionStorage.getItem('lp.refreshToken'));
     let injected = false;
-    await page.route('**/api/v1/cases', (route) => {
+    // Matched by path: the list is asked for a page at a time, so its URL ends in a query string.
+    const caseList = (url) => url.pathname === '/api/v1/cases';
+    await page.route(caseList, (route) => {
       if (!injected && route.request().method() === 'GET') {
         injected = true;
         return route.fulfill({ status: 401, headers: { 'access-control-allow-origin': '*' }, body: '' });
@@ -346,7 +348,7 @@ async function adminFlow({ page, ui, reporter, files, state }) {
     });
     await ui.navTo('Cases');
     await ui.waitRows('[data-testid=case-row]', 1);
-    await page.unroute('**/api/v1/cases');
+    await page.unroute(caseList);
     const after = await page.evaluate(() => sessionStorage.getItem('lp.refreshToken'));
     assert.ok(injected, 'the 401 was never injected');
     assert.ok(before && after && before !== after, 'the refresh token should have been rotated');
