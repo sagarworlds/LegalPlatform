@@ -180,7 +180,10 @@ async function adminFlow({ page, ui, reporter, files, state }) {
     await page.selectOption('#wf-entity', { index: 1 });
     await page.click('button:has-text("Start workflow")');
     await page.locator('#wf-detail').waitFor();
-    assert.equal(await page.locator('button:text-is("Approve")').count(), 1, 'the administrator should be able to decide step 1');
+    // The panel shows first. Approve follows once the reloaded list says this step is the signed-in user's to decide.
+    const approve = page.locator('button:text-is("Approve")');
+    await approve.waitFor();
+    assert.equal(await approve.count(), 1, 'the administrator should be able to decide step 1');
     await ui.waitRows('[data-testid=workflow-row]', 1);
     assert.match(await ui.text('[data-testid=workflow-row]'), /your decision/);
     await ui.shot('07-workflow-started');
