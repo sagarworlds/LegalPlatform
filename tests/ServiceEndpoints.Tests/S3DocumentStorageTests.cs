@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Amazon.Runtime;
 using Amazon.S3;
@@ -91,6 +92,44 @@ public class S3DocumentStorageTests
         await storage.Invoking(s => s.SaveAsync("tenant/one", Content())).Should().ThrowAsync<DocumentStorageException>();
         await storage.Invoking(s => s.OpenReadAsync("tenant/one")).Should().ThrowAsync<DocumentStorageException>();
         await storage.Invoking(s => s.DeleteAsync("tenant/one")).Should().ThrowAsync<DocumentStorageException>();
+    }
+
+    [Fact]
+    public async Task A_store_that_accepts_the_connection_and_never_answers_is_a_storage_failure()
+    {
+        using var silent = new TcpListener(IPAddress.Loopback, 0);
+        silent.Start();
+        var connections = new List<TcpClient>();
+        using var stop = new CancellationTokenSource();
+        var accepting = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                connections.Add(await silent.AcceptTcpClientAsync(stop.Token));
+            }
+        });
+
+        // The production settings, only with a shorter wait so the test does not take a minute.
+        var config = S3DocumentStorage.ClientConfig($"http://127.0.0.1:{((IPEndPoint)silent.LocalEndpoint).Port}");
+        config.Timeout = TimeSpan.FromMilliseconds(500);
+        using var storage = new S3DocumentStorage(new AmazonS3Client(new BasicAWSCredentials("key", "secret"), config));
+
+        await storage.Invoking(s => s.SaveAsync("tenant/one", Content())).Should().ThrowAsync<DocumentStorageException>();
+        await storage.Invoking(s => s.OpenReadAsync("tenant/one")).Should().ThrowAsync<DocumentStorageException>();
+        await storage.Invoking(s => s.DeleteAsync("tenant/one")).Should().ThrowAsync<DocumentStorageException>();
+
+        await stop.CancelAsync();
+        await accepting.ContinueWith(_ => { }, TaskScheduler.Default);
+        connections.ForEach(c => c.Dispose());
+    }
+
+    [Fact]
+    public void The_client_gives_up_before_the_gateway_does()
+    {
+        var config = S3DocumentStorage.ClientConfig("http://s3.test");
+
+        // YARP abandons a request after 100 seconds by default.
+        ((config.MaxErrorRetry + 1) * config.Timeout!.Value).Should().BeLessThan(TimeSpan.FromSeconds(100));
     }
 
     private sealed class StubHttpClientFactory(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpClientFactory

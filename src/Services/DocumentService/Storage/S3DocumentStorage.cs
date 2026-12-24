@@ -13,6 +13,11 @@ public sealed class S3DocumentStorage : IDocumentStorage, IDisposable
 {
     private const string BucketName = "legal-documents";
 
+    // The gateway abandons a request after 100 seconds. A store that accepts connections and never answers must be given up
+    // on well before that, so the caller gets this service's explanation: two tries of 25 seconds each.
+    private static readonly TimeSpan AttemptTimeout = TimeSpan.FromSeconds(25);
+    private const int Retries = 1;
+
     private readonly IAmazonS3 _s3Client;
     private readonly SemaphoreSlim _bucketCheck = new(1, 1);
     private volatile bool _bucketExists;
@@ -21,6 +26,15 @@ public sealed class S3DocumentStorage : IDocumentStorage, IDisposable
     {
         _s3Client = s3Client;
     }
+
+    /// <summary>The client settings this adapter expects: path-style addresses and a bounded wait.</summary>
+    public static AmazonS3Config ClientConfig(string serviceUrl) => new()
+    {
+        ServiceURL = serviceUrl,
+        ForcePathStyle = true,
+        Timeout = AttemptTimeout,
+        MaxErrorRetry = Retries
+    };
 
     public async Task SaveAsync(string storagePath, Stream content, CancellationToken cancellationToken = default)
     {
@@ -77,9 +91,10 @@ public sealed class S3DocumentStorage : IDocumentStorage, IDisposable
 
     public void Dispose() => _bucketCheck.Dispose();
 
-    // An error the store answered with, one the SDK raised itself, or a store that could not be reached at all.
+    // An error the store answered with, one the SDK raised itself, or a store that was unreachable, silent or cut the
+    // connection: the SDK reports those last three with the plain .NET exception, not one of its own.
     private static bool IsStorageFailure(Exception ex) =>
-        ex is AmazonServiceException or AmazonClientException or HttpRequestException;
+        ex is AmazonServiceException or AmazonClientException or HttpRequestException or IOException or TimeoutException;
 
     private async Task EnsureBucketExistsAsync(CancellationToken cancellationToken)
     {
