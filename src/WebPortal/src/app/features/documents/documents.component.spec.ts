@@ -6,7 +6,7 @@ import { AuthService } from '../../core/auth.service';
 import { FileDownloader } from '../../core/file-downloader';
 import { aDocument, aUser, aVersion, authFor } from '../../testing/fixtures';
 import { all, chooseFile, click, settle, setValue, text } from '../../testing/helpers';
-import { DocumentsComponent } from './documents.component';
+import { DocumentsComponent, MAX_UPLOAD_BYTES } from './documents.component';
 
 describe('DocumentsComponent', () => {
   let fixture: ComponentFixture<DocumentsComponent>;
@@ -60,6 +60,20 @@ describe('DocumentsComponent', () => {
 
     expect(fixture.nativeElement.querySelector('#upload-doc')).not.toBeNull();
     expect(fixture.nativeElement.querySelector('#version-file')).not.toBeNull();
+  });
+
+  it('refuses a file over the size limit without sending it', async () => {
+    await create();
+    const file = pdf();
+    Object.defineProperty(file, 'size', { value: MAX_UPLOAD_BYTES + 1 });
+    await setValue(fixture, '#doc-title', 'Scan');
+    chooseFile(fixture, '#doc-file', file);
+
+    submit('#doc-file');
+    await settle(fixture);
+
+    expect(api.upload).not.toHaveBeenCalled();
+    expect(text(fixture)).toContain('Files can be at most 25 MB.');
   });
 
   it('says so when there are no documents', async () => {

@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using DocumentService.Domain;
+using DocumentService.Files;
 using DocumentService.Infrastructure;
 using DocumentService.Models;
 using DocumentService.Storage;
@@ -85,7 +86,12 @@ public static class DocumentEndpoints
         IAuditPublisher audit,
         ILoggerFactory loggerFactory)
     {
-        var fileName = SafeFileName(file.FileName);
+        if (UploadRules.Refuse(file) is { } refusal)
+        {
+            return refusal;
+        }
+
+        var fileName = FileNames.Sanitize(file.FileName);
         var fileId = Guid.NewGuid();
         var storagePath = $"{user.TenantId}/{fileId}_{fileName}";
 
@@ -93,11 +99,14 @@ public static class DocumentEndpoints
         var sha256Hash = await ComputeSha256HashAsync(stream);
         stream.Position = 0;
 
-        await storage.SaveAsync(storagePath, stream);
+        if (await StoreAsync(storage, storagePath, stream, loggerFactory) is { } failure)
+        {
+            return failure;
+        }
 
         var document = new Document(Guid.NewGuid(), user.TenantId, title, category, user.UserId);
         var version = document.AddVersion(
-            fileId, storagePath, fileName, file.Length, file.ContentType, sha256Hash, user.UserId, "Initial Upload");
+            fileId, storagePath, fileName, file.Length, ContentTypes.ForFileName(fileName), sha256Hash, user.UserId, "Initial Upload");
 
         dbContext.Documents.Add(document);
 
@@ -134,7 +143,12 @@ public static class DocumentEndpoints
             return Results.NotFound();
         }
 
-        var fileName = SafeFileName(file.FileName);
+        if (UploadRules.Refuse(file) is { } refusal)
+        {
+            return refusal;
+        }
+
+        var fileName = FileNames.Sanitize(file.FileName);
         var fileId = Guid.NewGuid();
         var storagePath = $"{user.TenantId}/{fileId}_{fileName}";
 
@@ -142,10 +156,13 @@ public static class DocumentEndpoints
         var sha256Hash = await ComputeSha256HashAsync(stream);
         stream.Position = 0;
 
-        await storage.SaveAsync(storagePath, stream);
+        if (await StoreAsync(storage, storagePath, stream, loggerFactory) is { } failure)
+        {
+            return failure;
+        }
 
         var version = document.AddVersion(
-            fileId, storagePath, fileName, file.Length, file.ContentType, sha256Hash, user.UserId, changeComment ?? string.Empty);
+            fileId, storagePath, fileName, file.Length, ContentTypes.ForFileName(fileName), sha256Hash, user.UserId, changeComment ?? string.Empty);
 
         await PublishVersionUploadedAsync(eventBus, user, document, version);
         await audit.PublishAsync(httpContext, AuditEntry.By(user,
@@ -178,7 +195,8 @@ public static class DocumentEndpoints
         HttpContext httpContext,
         DocumentDbContext dbContext,
         IDocumentStorage storage,
-        IAuditPublisher audit)
+        IAuditPublisher audit,
+        ILoggerFactory loggerFactory)
     {
         var version = await dbContext.DocumentVersions
             .AsNoTracking()
@@ -192,7 +210,15 @@ public static class DocumentEndpoints
             return Results.NotFound();
         }
 
-        var content = await storage.OpenReadAsync(version.StoragePath);
+        Stream content;
+        try
+        {
+            content = await storage.OpenReadAsync(version.StoragePath);
+        }
+        catch (DocumentStorageException failure)
+        {
+            return ContentUnavailable(failure, version, loggerFactory);
+        }
 
         await audit.PublishAsync(httpContext, AuditEntry.By(user,
             entityType: "Document", entityId: id.ToString(), action: "Download",
@@ -201,7 +227,7 @@ public static class DocumentEndpoints
         // Reading changes no data, but the outbox row holding the audit event only exists once it is saved.
         await dbContext.SaveChangesAsync();
 
-        return Results.File(content, version.MIMEType, version.FileName);
+        return FileDownload(httpContext, content, version);
     }
 
     internal static async Task<IResult> DownloadSpecificVersionAsync(
@@ -211,7 +237,8 @@ public static class DocumentEndpoints
         HttpContext httpContext,
         DocumentDbContext dbContext,
         IDocumentStorage storage,
-        IAuditPublisher audit)
+        IAuditPublisher audit,
+        ILoggerFactory loggerFactory)
     {
         var version = await dbContext.DocumentVersions
             .AsNoTracking()
@@ -223,7 +250,15 @@ public static class DocumentEndpoints
             return Results.NotFound();
         }
 
-        var content = await storage.OpenReadAsync(version.StoragePath);
+        Stream content;
+        try
+        {
+            content = await storage.OpenReadAsync(version.StoragePath);
+        }
+        catch (DocumentStorageException failure)
+        {
+            return ContentUnavailable(failure, version, loggerFactory);
+        }
 
         await audit.PublishAsync(httpContext, AuditEntry.By(user,
             entityType: "DocumentVersion", entityId: version.VersionId.ToString(), action: "DownloadVersion",
@@ -232,7 +267,7 @@ public static class DocumentEndpoints
         // Reading changes no data, but the outbox row holding the audit event only exists once it is saved.
         await dbContext.SaveChangesAsync();
 
-        return Results.File(content, version.MIMEType, version.FileName);
+        return FileDownload(httpContext, content, version);
     }
 
     internal static async Task<IResult> GetMetadataAsync(
@@ -284,26 +319,61 @@ public static class DocumentEndpoints
         }
         catch (DbUpdateException)
         {
-            var logger = loggerFactory.CreateLogger(typeof(DocumentEndpoints).FullName!);
             try
             {
                 await storage.DeleteAsync(storagePath);
             }
             catch (DocumentStorageException cleanupFailure)
             {
-                logger.LogError(cleanupFailure, "Saving the document row failed and the uploaded blob {StoragePath} could not be removed; it is orphaned.", storagePath);
+                Logger(loggerFactory).LogError(cleanupFailure, "Saving the document row failed and the uploaded blob {StoragePath} could not be removed; it is orphaned.", storagePath);
             }
 
             throw;
         }
     }
 
-    /// <summary>Strips any directory part a client put in the file name so it cannot shape the object key.</summary>
-    private static string SafeFileName(string? fileName)
+    /// <summary>Stores the content. Returns null when it is stored, and otherwise the answer explaining why not.</summary>
+    private static async Task<IResult?> StoreAsync(IDocumentStorage storage, string storagePath, Stream content, ILoggerFactory loggerFactory)
     {
-        var name = Path.GetFileName(fileName ?? string.Empty);
-        return string.IsNullOrWhiteSpace(name) ? "file" : name;
+        try
+        {
+            await storage.SaveAsync(storagePath, content);
+            return null;
+        }
+        catch (DocumentStorageException failure)
+        {
+            Logger(loggerFactory).LogError(failure, "Storing {StoragePath} failed.", storagePath);
+            return StorageUnavailable();
+        }
     }
+
+    private static IResult ContentUnavailable(DocumentStorageException failure, DocumentVersion version, ILoggerFactory loggerFactory)
+    {
+        Logger(loggerFactory).LogError(failure, "Reading version {VersionId} of document {DocumentId} from {StoragePath} failed.",
+            version.VersionId, version.DocumentId, version.StoragePath);
+
+        return failure is DocumentContentMissingException
+            ? Results.Problem(
+                statusCode: StatusCodes.Status404NotFound,
+                title: "File content missing",
+                detail: "The content of this version is no longer in storage. Please tell an administrator.")
+            : StorageUnavailable();
+    }
+
+    private static IResult StorageUnavailable() => Results.Problem(
+        statusCode: StatusCodes.Status503ServiceUnavailable,
+        title: "Document storage unavailable",
+        detail: "Document storage is not answering. Please try again shortly.");
+
+    private static IResult FileDownload(HttpContext httpContext, Stream content, DocumentVersion version)
+    {
+        // Name and type are derived again here, so versions saved before uploads were checked are covered too.
+        var fileName = FileNames.Sanitize(version.FileName);
+        httpContext.Response.Headers.XContentTypeOptions = "nosniff";
+        return Results.File(content, ContentTypes.ForFileName(fileName), fileName);
+    }
+
+    private static ILogger Logger(ILoggerFactory loggerFactory) => loggerFactory.CreateLogger(typeof(DocumentEndpoints).FullName!);
 
     private static async Task<string> ComputeSha256HashAsync(Stream stream)
     {

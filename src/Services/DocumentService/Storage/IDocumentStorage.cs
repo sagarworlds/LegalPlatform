@@ -9,7 +9,8 @@ public interface IDocumentStorage
     /// <exception cref="DocumentStorageException">The content could not be stored.</exception>
     Task SaveAsync(string storagePath, Stream content, CancellationToken cancellationToken = default);
 
-    /// <exception cref="DocumentStorageException">The content could not be read, for example because it does not exist.</exception>
+    /// <exception cref="DocumentContentMissingException">There is nothing stored at <paramref name="storagePath"/>.</exception>
+    /// <exception cref="DocumentStorageException">The content could not be read.</exception>
     Task<Stream> OpenReadAsync(string storagePath, CancellationToken cancellationToken = default);
 
     /// <exception cref="DocumentStorageException">The content could not be deleted.</exception>
@@ -17,9 +18,17 @@ public interface IDocumentStorage
 }
 
 /// <summary>A blob storage operation failed. Wraps the backend-specific exception as <see cref="Exception.InnerException"/>.</summary>
-public sealed class DocumentStorageException : Exception
+public class DocumentStorageException : Exception
 {
     public DocumentStorageException(string message, Exception innerException) : base(message, innerException)
+    {
+    }
+}
+
+/// <summary>The storage answered, and the content is not there. Retrying does not help.</summary>
+public sealed class DocumentContentMissingException : DocumentStorageException
+{
+    public DocumentContentMissingException(string message, Exception innerException) : base(message, innerException)
     {
     }
 }

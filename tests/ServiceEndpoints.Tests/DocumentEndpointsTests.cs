@@ -3,8 +3,10 @@ using Auditing;
 using Contracts;
 using DocumentService.Domain;
 using DocumentService.Endpoints;
+using DocumentService.Files;
 using DocumentService.Infrastructure;
 using FluentAssertions;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using ServiceDefaults.Security;
@@ -147,7 +149,7 @@ public class DocumentEndpointsTests : IDisposable
 
         using (var db = _database.NewContext())
         {
-            await TestHttp.ExecuteAsync(await DocumentEndpoints.DownloadCurrentVersionAsync(documentId, _user, TestHttp.NewContext(), db, _storage, _audit));
+            await TestHttp.ExecuteAsync(await DocumentEndpoints.DownloadCurrentVersionAsync(documentId, _user, TestHttp.NewContext(), db, _storage, _audit, NullLoggerFactory.Instance));
         }
 
         _bus.Of<AuditLogCreatedIntegrationEvent>().Should().Contain(e => e.Action == "Download",
@@ -203,7 +205,7 @@ public class DocumentEndpointsTests : IDisposable
         await UploadVersionAsync(_user, documentId, "version two");
 
         using var db = _database.NewContext();
-        var result = await DocumentEndpoints.DownloadCurrentVersionAsync(documentId, _user, TestHttp.NewContext(), db, _storage, _audit);
+        var result = await DocumentEndpoints.DownloadCurrentVersionAsync(documentId, _user, TestHttp.NewContext(), db, _storage, _audit, NullLoggerFactory.Instance);
         var response = await TestHttp.ExecuteAsync(result);
 
         response.StatusCode.Should().Be(200);
@@ -232,13 +234,13 @@ public class DocumentEndpointsTests : IDisposable
     private async Task<HttpResponseSnapshot> DownloadAsync(UserContext user, Guid documentId)
     {
         using var db = _database.NewContext();
-        return await TestHttp.ExecuteAsync(await DocumentEndpoints.DownloadCurrentVersionAsync(documentId, user, TestHttp.NewContext(), db, _storage, _audit));
+        return await TestHttp.ExecuteAsync(await DocumentEndpoints.DownloadCurrentVersionAsync(documentId, user, TestHttp.NewContext(), db, _storage, _audit, NullLoggerFactory.Instance));
     }
 
     private async Task<HttpResponseSnapshot> DownloadVersionAsync(UserContext user, Guid documentId, Guid versionId)
     {
         using var db = _database.NewContext();
-        return await TestHttp.ExecuteAsync(await DocumentEndpoints.DownloadSpecificVersionAsync(documentId, versionId, user, TestHttp.NewContext(), db, _storage, _audit));
+        return await TestHttp.ExecuteAsync(await DocumentEndpoints.DownloadSpecificVersionAsync(documentId, versionId, user, TestHttp.NewContext(), db, _storage, _audit, NullLoggerFactory.Instance));
     }
 
     [Fact]
@@ -332,6 +334,110 @@ public class DocumentEndpointsTests : IDisposable
         _storage.Blobs.Keys.Single().Should().NotContain("..").And.EndWith("_passwd.pdf");
         using var db = _database.NewContext();
         (await db.DocumentVersions.SingleAsync()).FileName.Should().Be("passwd.pdf");
+    }
+
+    [Theory]
+    [InlineData("evidence.pdf", "text/html", "application/pdf")]
+    [InlineData("page.html", "text/html", "application/octet-stream")]
+    [InlineData("notes.pdf", "not a media type", "application/pdf")]
+    public async Task The_content_type_comes_from_the_file_name_not_from_the_sender(string fileName, string claimed, string stored)
+    {
+        using var db = _database.NewContext();
+        var result = await DocumentEndpoints.UploadDocumentAsync(
+            _user, TestHttp.NewContext(), TestHttp.File(fileName, "body", claimed), "Title", "Contract",
+            db, _storage, _bus, _audit, NullLoggerFactory.Instance);
+        (await TestHttp.ExecuteAsync(result)).StatusCode.Should().Be(200);
+
+        using var check = _database.NewContext();
+        (await check.DocumentVersions.SingleAsync()).MIMEType.Should().Be(stored);
+    }
+
+    [Fact]
+    public async Task A_download_is_labelled_by_its_name_even_when_the_stored_type_is_wrong()
+    {
+        var documentId = (await UploadAsync()).Json.GetProperty("documentId").GetGuid();
+        using (var db = _database.NewContext())
+        {
+            // As a row saved before uploads were checked may look.
+            var version = await db.DocumentVersions.SingleAsync();
+            version.MIMEType = "text/html";
+            await db.SaveChangesAsync();
+        }
+
+        var context = TestHttp.NewContext();
+        using var downloading = _database.NewContext();
+        var response = await TestHttp.ExecuteAsync(await DocumentEndpoints.DownloadCurrentVersionAsync(
+            documentId, _user, context, downloading, _storage, _audit, NullLoggerFactory.Instance));
+
+        response.ContentType.Should().Be("application/pdf");
+        response.ContentDisposition.Should().StartWith("attachment").And.Contain("contract.pdf");
+        context.Response.Headers.XContentTypeOptions.ToString().Should().Be("nosniff");
+    }
+
+    [Fact]
+    public async Task A_file_over_the_limit_is_refused_before_anything_is_stored()
+    {
+        var tooLarge = new FormFile(Stream.Null, 0, UploadRules.MaxFileBytes + 1, "file", "scan.pdf") { Headers = new HeaderDictionary() };
+
+        using var db = _database.NewContext();
+        var response = await TestHttp.ExecuteAsync(await DocumentEndpoints.UploadDocumentAsync(
+            _user, TestHttp.NewContext(), tooLarge, "Scan", "Evidence", db, _storage, _bus, _audit, NullLoggerFactory.Instance));
+
+        response.StatusCode.Should().Be(413);
+        response.Json.GetProperty("detail").GetString().Should().Contain("25 MB");
+        _storage.Blobs.Should().BeEmpty();
+        _bus.Published.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_new_version_over_the_limit_is_refused_too()
+    {
+        var documentId = (await UploadAsync()).Json.GetProperty("documentId").GetGuid();
+        var tooLarge = new FormFile(Stream.Null, 0, UploadRules.MaxFileBytes + 1, "file", "scan.pdf") { Headers = new HeaderDictionary() };
+
+        using var db = _database.NewContext();
+        var response = await TestHttp.ExecuteAsync(await DocumentEndpoints.UploadNewVersionAsync(
+            documentId, _user, TestHttp.NewContext(), tooLarge, "bigger", db, _storage, _bus, _audit, NullLoggerFactory.Instance));
+
+        response.StatusCode.Should().Be(413);
+        _storage.Blobs.Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task An_upload_while_storage_is_unreachable_answers_503_and_records_nothing()
+    {
+        _storage.Unreachable = true;
+
+        var response = await UploadAsync();
+
+        response.StatusCode.Should().Be(503, response.Body);
+        response.Json.GetProperty("detail").GetString().Should().Contain("try again");
+        using var db = _database.NewContext();
+        (await db.Documents.CountAsync()).Should().Be(0);
+        _bus.Published.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true, 503)]
+    [InlineData(false, 404)]
+    public async Task A_download_that_cannot_be_read_says_why_and_is_not_recorded_as_a_download(bool unreachable, int expected)
+    {
+        var documentId = (await UploadAsync()).Json.GetProperty("documentId").GetGuid();
+        if (unreachable)
+        {
+            _storage.Unreachable = true;
+        }
+        else
+        {
+            _storage.Blobs.Clear();
+        }
+
+        using var db = _database.NewContext();
+        var response = await TestHttp.ExecuteAsync(await DocumentEndpoints.DownloadCurrentVersionAsync(
+            documentId, _user, TestHttp.NewContext(), db, _storage, _audit, NullLoggerFactory.Instance));
+
+        response.StatusCode.Should().Be(expected, response.Body);
+        _bus.Of<AuditLogCreatedIntegrationEvent>().Should().NotContain(e => e.Action == "Download");
     }
 
     [Fact]

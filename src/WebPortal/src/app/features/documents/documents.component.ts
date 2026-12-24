@@ -11,6 +11,10 @@ import { ShortIdPipe } from '../../shared/short-id.pipe';
 
 export const DOCUMENT_CATEGORIES = ['Contract', 'Pleading', 'Evidence', 'Correspondence', 'Other'] as const;
 
+/** The largest file the service accepts (UploadRules.MaxFileBytes). Checked here too, so it is not sent only to be refused. */
+export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+const TOO_LARGE = 'Files can be at most 25 MB.';
+
 @Component({
   selector: 'app-documents',
   standalone: true,
@@ -65,6 +69,10 @@ export class DocumentsComponent implements OnInit {
       this.error.set('A title and a file are required.');
       return;
     }
+    if (this.file.size > MAX_UPLOAD_BYTES) {
+      this.error.set(TOO_LARGE);
+      return;
+    }
 
     this.saving.set(true);
     this.error.set('');
@@ -88,6 +96,10 @@ export class DocumentsComponent implements OnInit {
     const current = this.selected();
     if (!current || !this.versionFile) {
       this.error.set('Choose the file for the new version.');
+      return;
+    }
+    if (this.versionFile.size > MAX_UPLOAD_BYTES) {
+      this.error.set(TOO_LARGE);
       return;
     }
 
