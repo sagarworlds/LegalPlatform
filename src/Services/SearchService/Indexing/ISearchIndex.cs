@@ -8,7 +8,8 @@ namespace SearchService.Indexing;
 /// <param name="Type">Optional exact item type (see <see cref="SearchItemTypes"/>).</param>
 /// <param name="From">Number of hits to skip.</param>
 /// <param name="Size">Maximum number of hits to return.</param>
-public sealed record SearchQuery(Guid TenantId, string Text, string? Type, int From, int Size);
+/// <param name="OwnerId">When set, only items this user owns are returned (see <see cref="SearchItem.OwnerId"/>).</param>
+public sealed record SearchQuery(Guid TenantId, string Text, string? Type, int From, int Size, Guid? OwnerId = null);
 
 /// <summary>
 /// The searchable index. Consumers and endpoints depend on this instead of the Elasticsearch client, so the index

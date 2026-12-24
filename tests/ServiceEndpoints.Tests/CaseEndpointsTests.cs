@@ -4,6 +4,7 @@ using CaseService.Infrastructure;
 using Contracts;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using ServiceDefaults.Security;
 using ServiceEndpoints.Tests.Support;
 using Xunit;
 
@@ -30,19 +31,29 @@ public class CaseEndpointsTests : IDisposable
         _bus.AssertNothingLeftUnsaved();
     }
 
-    private async Task<HttpResponseSnapshot> CreateAsync(Guid tenant, string caseNumber)
+    private async Task<HttpResponseSnapshot> CreateAsync(Guid tenant, string caseNumber, Guid? clientId = null)
     {
         using var db = _database.NewContext();
         var result = await CaseEndpoints.CreateCaseAsync(
-            new CaseEndpoints.CreateCaseRequest("Title", "Description", caseNumber, Guid.NewGuid(), Guid.NewGuid(), null),
-            TestUsers.Create(tenant), TestHttp.NewContext(), db, _bus, _audit);
+            new CaseEndpoints.CreateCaseRequest("Title", "Description", caseNumber, clientId ?? Guid.NewGuid(), Guid.NewGuid(), null),
+            TestUsers.Create(tenant, Roles.Attorney), TestHttp.NewContext(), db, _bus, _audit);
         return await TestHttp.ExecuteAsync(result);
     }
 
-    private async Task<HttpResponseSnapshot> GetDetailAsync(Guid tenant, Guid id)
+    private Task<HttpResponseSnapshot> GetDetailAsync(Guid tenant, Guid id) =>
+        GetDetailAsync(TestUsers.Create(tenant, Roles.Attorney), id);
+
+    private async Task<HttpResponseSnapshot> GetDetailAsync(UserContext user, Guid id)
     {
         using var db = _database.NewContext();
-        return await TestHttp.ExecuteAsync(await CaseEndpoints.GetCaseDetailsAsync(id, TestUsers.Create(tenant), db));
+        return await TestHttp.ExecuteAsync(await CaseEndpoints.GetCaseDetailsAsync(id, user, db));
+    }
+
+    private async Task<IEnumerable<string?>> ListedNumbersAsync(UserContext user)
+    {
+        using var db = _database.NewContext();
+        var response = await TestHttp.ExecuteAsync(await CaseEndpoints.ListCasesAsync(user, db));
+        return response.Json.EnumerateArray().Select(c => c.GetProperty("caseNumber").GetString()).ToList();
     }
 
     [Fact]
@@ -66,6 +77,7 @@ public class CaseEndpointsTests : IDisposable
         created.CaseId.Should().Be(caseId);
         created.TenantId.Should().Be(TenantA);
         created.CaseNumber.Should().Be("CASE-1");
+        created.ClientId.Should().NotBeEmpty("search uses it to show the case to its client");
         _bus.Of<AuditLogCreatedIntegrationEvent>().Should().ContainSingle(e => e.Action == "Create" && e.EntityId == caseId.ToString());
         _bus.Discarded.Should().BeEmpty();
     }
@@ -100,7 +112,7 @@ public class CaseEndpointsTests : IDisposable
         using (var db = _database.NewContext())
         {
             var result = await CaseEndpoints.AddTimelineNoteAsync(
-                id, new CaseEndpoints.AddNoteRequest("Filed motion"), TestUsers.Create(TenantA), TestHttp.NewContext(), db, _audit);
+                id, new CaseEndpoints.AddNoteRequest("Filed motion"), TestUsers.Create(TenantA, Roles.Attorney), TestHttp.NewContext(), db, _audit);
             var note = await TestHttp.ExecuteAsync(result);
 
             note.StatusCode.Should().Be(200);
@@ -141,7 +153,7 @@ public class CaseEndpointsTests : IDisposable
 
         using var db = _database.NewContext();
         var note = await CaseEndpoints.AddTimelineNoteAsync(
-            id, new CaseEndpoints.AddNoteRequest("x"), TestUsers.Create(TenantB), TestHttp.NewContext(), db, _audit);
+            id, new CaseEndpoints.AddNoteRequest("x"), TestUsers.Create(TenantB, Roles.Attorney), TestHttp.NewContext(), db, _audit);
         (await TestHttp.ExecuteAsync(note)).StatusCode.Should().Be(404);
     }
 
@@ -152,10 +164,61 @@ public class CaseEndpointsTests : IDisposable
         await CreateAsync(TenantB, "B-1");
 
         using var db = _database.NewContext();
-        var response = await TestHttp.ExecuteAsync(await CaseEndpoints.ListCasesAsync(TestUsers.Create(TenantA), db));
+        var response = await TestHttp.ExecuteAsync(await CaseEndpoints.ListCasesAsync(TestUsers.Create(TenantA, Roles.Attorney), db));
 
         response.Json.GetArrayLength().Should().Be(1);
         response.Json[0].GetProperty("caseNumber").GetString().Should().Be("A-1");
+    }
+
+    [Fact]
+    public async Task A_client_lists_only_the_cases_that_record_them_as_the_client()
+    {
+        var client = TestUsers.Create(TenantA, Roles.Client);
+        await CreateAsync(TenantA, "OWN", client.UserId);
+        await CreateAsync(TenantA, "OTHER");
+
+        (await ListedNumbersAsync(client)).Should().Equal("OWN");
+    }
+
+    [Fact]
+    public async Task A_client_opens_their_case_without_the_firms_notes()
+    {
+        var client = TestUsers.Create(TenantA, Roles.Client);
+        var id = (await CreateAsync(TenantA, "OWN", client.UserId)).Json.GetProperty("id").GetGuid();
+
+        var response = await GetDetailAsync(client, id);
+
+        response.StatusCode.Should().Be(200);
+        response.Json.GetProperty("caseNumber").GetString().Should().Be("OWN");
+        response.Json.GetProperty("timelineEntries").GetArrayLength().Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Someone_elses_case_is_not_found_for_a_client()
+    {
+        var id = (await CreateAsync(TenantA, "OTHER")).Json.GetProperty("id").GetGuid();
+
+        (await GetDetailAsync(TestUsers.Create(TenantA, Roles.Client), id)).StatusCode.Should().Be(404);
+    }
+
+    [Theory]
+    [InlineData(Roles.Paralegal)]
+    [InlineData(Roles.ComplianceOfficer)]
+    public async Task Staff_and_compliance_officers_see_every_case_with_its_notes(string role)
+    {
+        var id = (await CreateAsync(TenantA, "CASE-1")).Json.GetProperty("id").GetGuid();
+        var user = TestUsers.Create(TenantA, role);
+
+        (await ListedNumbersAsync(user)).Should().Equal("CASE-1");
+        (await GetDetailAsync(user, id)).Json.GetProperty("timelineEntries").GetArrayLength().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Holding_a_staff_role_as_well_as_the_client_role_shows_every_case()
+    {
+        await CreateAsync(TenantA, "CASE-1");
+
+        (await ListedNumbersAsync(TestUsers.Create(TenantA, Roles.Client, Roles.Attorney))).Should().Equal("CASE-1");
     }
 
     [Fact]

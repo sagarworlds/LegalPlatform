@@ -35,9 +35,10 @@ internal static class CreateTemplateValidator
                 stepErrors.Add("StepName is required.");
             }
 
-            if (!Roles.IsKnown(step.AssignedRole))
+            // A step given to a role that cannot open workflows could never be decided.
+            if (!RecordAccess.Reviewers.Contains(step.AssignedRole))
             {
-                stepErrors.Add($"AssignedRole '{step.AssignedRole}' is not a known role. Valid roles: {string.Join(", ", Roles.All)}.");
+                stepErrors.Add($"AssignedRole '{step.AssignedRole}' cannot be given a step. Valid roles: {string.Join(", ", RecordAccess.Reviewers)}.");
             }
 
             if (step.DueInDays < 0)

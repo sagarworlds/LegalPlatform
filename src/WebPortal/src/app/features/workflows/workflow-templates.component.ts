@@ -4,7 +4,7 @@ import { RouterLink } from '@angular/router';
 import { WorkflowsApi } from '../../core/api/workflows.api';
 import { AuthService } from '../../core/auth.service';
 import { describeHttpError } from '../../core/http-error';
-import { AllRoles, Roles, StepDefinition, TemplateAdminRoles, WorkflowTemplate } from '../../core/models';
+import { ReviewerRoles, Roles, StepDefinition, TemplateAdminRoles, WorkflowTemplate } from '../../core/models';
 import { ErrorBannerComponent } from '../../shared/error-banner.component';
 
 @Component({
@@ -17,7 +17,8 @@ export class WorkflowTemplatesComponent implements OnInit {
   private readonly api = inject(WorkflowsApi);
   private readonly auth = inject(AuthService);
 
-  protected readonly roles = AllRoles;
+  /** Only a role that can open workflows can be given a step. */
+  protected readonly roles = ReviewerRoles;
   protected readonly canEdit = computed(() => this.auth.hasAnyRole(TemplateAdminRoles));
   protected readonly templates = signal<WorkflowTemplate[]>([]);
   protected readonly loading = signal(true);

@@ -8,7 +8,7 @@ import { DocumentsApi } from '../../core/api/documents.api';
 import { InstanceListOptions, WorkflowsApi } from '../../core/api/workflows.api';
 import { AuthService } from '../../core/auth.service';
 import { describeHttpError } from '../../core/http-error';
-import { TemplateAdminRoles, WorkflowInstanceDetail, WorkflowInstanceSummary, WorkflowTemplate } from '../../core/models';
+import { StaffRoles, TemplateAdminRoles, WorkflowInstanceDetail, WorkflowInstanceSummary, WorkflowTemplate } from '../../core/models';
 import { ErrorBannerComponent } from '../../shared/error-banner.component';
 import { ShortIdPipe } from '../../shared/short-id.pipe';
 
@@ -44,6 +44,7 @@ export class WorkflowsComponent implements OnInit {
   protected readonly filters = WORKFLOW_FILTERS;
   protected readonly entityTypes = ENTITY_TYPES;
   protected readonly canManageTemplates = computed(() => this.auth.hasAnyRole(TemplateAdminRoles));
+  protected readonly canStart = computed(() => this.auth.hasAnyRole(StaffRoles));
 
   protected readonly filter = signal<WorkflowFilter>('mine');
   protected readonly instances = signal<WorkflowInstanceSummary[]>([]);
@@ -63,8 +64,10 @@ export class WorkflowsComponent implements OnInit {
 
   ngOnInit(): void {
     this.loadInstances();
-    this.loadTemplates();
-    this.loadEntityOptions();
+    if (this.canStart()) {
+      this.loadTemplates();
+      this.loadEntityOptions();
+    }
   }
 
   protected setFilter(filter: WorkflowFilter): void {

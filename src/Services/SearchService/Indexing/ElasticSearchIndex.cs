@@ -10,7 +10,8 @@ public sealed class ElasticSearchIndex : ISearchIndex
 {
     /// <summary>
     /// The version is part of the name on purpose: an index created by an earlier build has a dynamic mapping that cannot be
-    /// changed in place, so a new mapping needs a new index. Bump it when the mapping below changes.
+    /// changed in place, so a changed field needs a new index. Bump it when a field below changes. A field that is only
+    /// added can be applied to the existing index instead, keeping what is already in it (see <see cref="AddOwnerFieldAsync"/>).
     /// </summary>
     public const string IndexName = "legal-items-v1";
 
@@ -44,6 +45,7 @@ public sealed class ElasticSearchIndex : ISearchIndex
                 await CreateIndexAsync(cancellationToken);
             }
 
+            await AddOwnerFieldAsync(cancellationToken);
             _indexKnownToExist = true;
         }
         finally
@@ -65,6 +67,7 @@ public sealed class ElasticSearchIndex : ISearchIndex
                     .Keyword(item => item.Id)
                     .Keyword(item => item.TenantId)
                     .Keyword(item => item.Type)
+                    .Keyword(item => item.OwnerId!)
                     .Text(item => item.Title)
                     .Text(item => item.Description)
                     .Date(item => item.LastModified))), cancellationToken);
@@ -73,6 +76,21 @@ public sealed class ElasticSearchIndex : ISearchIndex
         if (!response.IsValidResponse && response.ElasticsearchServerError?.Error?.Type != "resource_already_exists_exception")
         {
             throw Failure(response, $"create index '{IndexName}'");
+        }
+    }
+
+    /// <summary>
+    /// An index from an earlier build has no owner field. This must run before anything is indexed: otherwise
+    /// Elasticsearch would guess a text mapping for the id, which cannot be matched exactly. Repeating it is harmless.
+    /// </summary>
+    private async Task AddOwnerFieldAsync(CancellationToken cancellationToken)
+    {
+        var response = await _client.Indices.PutMappingAsync<SearchItem>(IndexName, mapping => mapping
+            .Properties(properties => properties.Keyword(item => item.OwnerId!)), cancellationToken);
+
+        if (!response.IsValidResponse)
+        {
+            throw Failure(response, $"add the owner field to index '{IndexName}'");
         }
     }
 
@@ -92,7 +110,8 @@ public sealed class ElasticSearchIndex : ISearchIndex
     {
         await EnsureCreatedAsync(cancellationToken);
 
-        // Both filters are exact matches on keyword fields; the tenant filter is what keeps one tenant's items from another's results.
+        // All filters are exact matches on keyword fields. The tenant filter keeps one tenant's items from another's results,
+        // and the owner filter keeps a client to their own.
         var filters = new List<Action<QueryDescriptor<SearchItem>>>
         {
             filter => filter.Term(term => term.Field(item => item.TenantId).Value(query.TenantId.ToString()))
@@ -100,6 +119,11 @@ public sealed class ElasticSearchIndex : ISearchIndex
         if (!string.IsNullOrEmpty(query.Type))
         {
             filters.Add(filter => filter.Term(term => term.Field(item => item.Type).Value(query.Type)));
+        }
+
+        if (query.OwnerId is { } ownerId)
+        {
+            filters.Add(filter => filter.Term(term => term.Field(item => item.OwnerId!).Value(ownerId.ToString())));
         }
 
         var response = await _client.SearchAsync<SearchItem>(search => search

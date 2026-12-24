@@ -13,6 +13,20 @@ public static class Policies
 
     /// <summary>Authenticated with a valid user id; the tenant claim is not required.</summary>
     public const string AuthenticatedUser = nameof(AuthenticatedUser);
+
+    // The four below also require a tenant. Who each covers follows RecordAccess.
+
+    /// <summary>Staff: creating and changing cases, documents and workflows.</summary>
+    public const string StaffOnly = nameof(StaffOnly);
+
+    /// <summary>Staff and compliance officers: seeing workflows and the dashboard, and deciding a step assigned to one.</summary>
+    public const string StaffAndCompliance = nameof(StaffAndCompliance);
+
+    /// <summary>Staff, compliance officers and clients: reading cases and documents. Handlers limit a client to their own.</summary>
+    public const string StaffComplianceAndClients = nameof(StaffComplianceAndClients);
+
+    /// <summary>Staff and clients: uploading documents. Handlers limit a client to their own.</summary>
+    public const string StaffAndClients = nameof(StaffAndClients);
 }
 
 public static class AuthorizationExtensions
@@ -32,10 +46,19 @@ public static class AuthorizationExtensions
                 .AddRequirements(new UserContextRequirement(requireTenant: true)))
             .AddPolicy(Policies.AuthenticatedUser, policy => policy
                 .RequireAuthenticatedUser()
-                .AddRequirements(new UserContextRequirement(requireTenant: false)));
+                .AddRequirements(new UserContextRequirement(requireTenant: false)))
+            .AddPolicy(Policies.StaffOnly, policy => policy.RequireTenantRole(RecordAccess.Staff))
+            .AddPolicy(Policies.StaffAndCompliance, policy => policy.RequireTenantRole(RecordAccess.Reviewers))
+            .AddPolicy(Policies.StaffComplianceAndClients, policy => policy.RequireTenantRole([.. RecordAccess.Reviewers, Roles.Client]))
+            .AddPolicy(Policies.StaffAndClients, policy => policy.RequireTenantRole([.. RecordAccess.Staff, Roles.Client]));
 
         return services;
     }
+
+    private static AuthorizationPolicyBuilder RequireTenantRole(this AuthorizationPolicyBuilder policy, IEnumerable<string> roles) => policy
+        .RequireAuthenticatedUser()
+        .AddRequirements(new UserContextRequirement(requireTenant: true))
+        .RequireRole(roles);
 }
 
 internal sealed class UserContextRequirement : IAuthorizationRequirement

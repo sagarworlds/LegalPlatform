@@ -36,11 +36,11 @@ public class DocumentEndpointsTests : IDisposable
         _bus.AssertNothingLeftUnsaved();
     }
 
-    private async Task<HttpResponseSnapshot> UploadAsync(string fileName = "contract.pdf", string content = "version one", string title = "Master agreement")
+    private async Task<HttpResponseSnapshot> UploadAsync(string fileName = "contract.pdf", string content = "version one", string title = "Master agreement", UserContext? user = null)
     {
         using var db = _database.NewContext();
         var result = await DocumentEndpoints.UploadDocumentAsync(
-            _user, TestHttp.NewContext(), TestHttp.File(fileName, content), title, "Contract", db, _storage, _bus, _audit, NullLoggerFactory.Instance);
+            user ?? _user, TestHttp.NewContext(), TestHttp.File(fileName, content), title, "Contract", db, _storage, _bus, _audit, NullLoggerFactory.Instance);
         return await TestHttp.ExecuteAsync(result);
     }
 
@@ -221,6 +221,80 @@ public class DocumentEndpointsTests : IDisposable
         (await UploadVersionAsync(outsider, documentId, "hijack")).StatusCode.Should().Be(404);
         (await MetadataAsync(outsider, documentId)).StatusCode.Should().Be(404);
         _storage.Blobs.Should().HaveCount(blobsBefore, "a refused upload must not store anything");
+    }
+
+    private async Task<HttpResponseSnapshot> VersionsAsync(UserContext user, Guid documentId)
+    {
+        using var db = _database.NewContext();
+        return await TestHttp.ExecuteAsync(await DocumentEndpoints.GetDocumentVersionsAsync(documentId, user, db));
+    }
+
+    private async Task<HttpResponseSnapshot> DownloadAsync(UserContext user, Guid documentId)
+    {
+        using var db = _database.NewContext();
+        return await TestHttp.ExecuteAsync(await DocumentEndpoints.DownloadCurrentVersionAsync(documentId, user, TestHttp.NewContext(), db, _storage, _audit));
+    }
+
+    private async Task<HttpResponseSnapshot> DownloadVersionAsync(UserContext user, Guid documentId, Guid versionId)
+    {
+        using var db = _database.NewContext();
+        return await TestHttp.ExecuteAsync(await DocumentEndpoints.DownloadSpecificVersionAsync(documentId, versionId, user, TestHttp.NewContext(), db, _storage, _audit));
+    }
+
+    [Fact]
+    public async Task A_client_lists_only_the_documents_they_uploaded()
+    {
+        var client = TestUsers.Create(TenantA, Roles.Client);
+        await UploadAsync(title: "Firm memo");
+        await UploadAsync(fileName: "mine.pdf", title: "My statement", user: client);
+
+        var listed = (await ListAsync(client)).Json.EnumerateArray().Select(d => d.GetProperty("title").GetString());
+
+        listed.Should().Equal("My statement");
+    }
+
+    [Fact]
+    public async Task A_client_cannot_read_or_add_to_a_document_they_did_not_upload()
+    {
+        var uploaded = (await UploadAsync()).Json;
+        var documentId = uploaded.GetProperty("documentId").GetGuid();
+        var client = TestUsers.Create(TenantA, Roles.Client);
+        var blobsBefore = _storage.Blobs.Count;
+
+        (await MetadataAsync(client, documentId)).StatusCode.Should().Be(404);
+        (await VersionsAsync(client, documentId)).Json.GetArrayLength().Should().Be(0);
+        (await DownloadAsync(client, documentId)).StatusCode.Should().Be(404);
+        (await DownloadVersionAsync(client, documentId, uploaded.GetProperty("versionId").GetGuid())).StatusCode.Should().Be(404);
+        (await UploadVersionAsync(client, documentId, "hijack")).StatusCode.Should().Be(404);
+
+        _storage.Blobs.Should().HaveCount(blobsBefore, "a refused upload must not store anything");
+        _bus.Of<AuditLogCreatedIntegrationEvent>().Should().OnlyContain(e => e.Action == "Upload");
+    }
+
+    [Fact]
+    public async Task A_client_keeps_their_own_document_when_staff_add_a_version()
+    {
+        var client = TestUsers.Create(TenantA, Roles.Client);
+        var documentId = (await UploadAsync(user: client)).Json.GetProperty("documentId").GetGuid();
+
+        await UploadVersionAsync(_user, documentId, "reviewed by the firm");
+
+        (await VersionsAsync(client, documentId)).Json.GetArrayLength().Should().Be(2);
+        (await DownloadAsync(client, documentId)).Body.Should().Be("reviewed by the firm");
+        _bus.Of<DocumentVersionUploadedIntegrationEvent>().Should().OnlyContain(e => e.OwnerId == client.UserId,
+            "search must keep showing it to its owner, whoever uploaded the latest version");
+    }
+
+    [Theory]
+    [InlineData(Roles.ComplianceOfficer)]
+    [InlineData(Roles.Paralegal)]
+    public async Task Staff_and_compliance_officers_read_documents_others_uploaded(string role)
+    {
+        var documentId = (await UploadAsync(user: TestUsers.Create(TenantA, Roles.Client))).Json.GetProperty("documentId").GetGuid();
+        var reader = TestUsers.Create(TenantA, role);
+
+        (await ListAsync(reader)).Json.GetArrayLength().Should().Be(1);
+        (await DownloadAsync(reader, documentId)).StatusCode.Should().Be(200);
     }
 
     [Fact]

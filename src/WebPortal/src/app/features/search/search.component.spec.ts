@@ -2,7 +2,8 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { SearchApi } from '../../core/api/search.api';
-import { aSearchItem } from '../../testing/fixtures';
+import { AuthService } from '../../core/auth.service';
+import { aSearchItem, aUser, authFor } from '../../testing/fixtures';
 import { all, click, settle, setValue, text } from '../../testing/helpers';
 import { SearchComponent } from './search.component';
 
@@ -10,15 +11,35 @@ describe('SearchComponent', () => {
   let fixture: ComponentFixture<SearchComponent>;
   let api: jasmine.SpyObj<SearchApi>;
 
-  async function create() {
+  async function create(role = 'Attorney') {
     api = jasmine.createSpyObj<SearchApi>('SearchApi', ['search']);
-    TestBed.configureTestingModule({ imports: [SearchComponent], providers: [{ provide: SearchApi, useValue: api }] });
+    TestBed.configureTestingModule({
+      imports: [SearchComponent],
+      providers: [
+        { provide: SearchApi, useValue: api },
+        { provide: AuthService, useValue: authFor(aUser({ roles: [role] })) },
+      ],
+    });
     fixture = TestBed.createComponent(SearchComponent);
     await settle(fixture);
   }
 
   const submit = () => (fixture.nativeElement.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit'));
   const items = (count: number, prefix = 'r') => Array.from({ length: count }, (_, i) => aSearchItem({ id: `${prefix}${i}`, title: `${prefix} result ${i}` }));
+
+  const typeChoices = () => all(fixture, '#search-type option').map((o) => o.textContent?.trim());
+
+  it('offers every type to someone who may open workflows', async () => {
+    await create('ComplianceOfficer');
+
+    expect(typeChoices()).toEqual(['All types', 'Cases', 'Documents', 'Workflows']);
+  });
+
+  it('does not offer workflows to a client', async () => {
+    await create('Client');
+
+    expect(typeChoices()).toEqual(['All types', 'Cases', 'Documents']);
+  });
 
   it('asks for text instead of searching for nothing', async () => {
     await create();

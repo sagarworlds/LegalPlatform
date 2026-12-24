@@ -2,8 +2,9 @@ import { DatePipe } from '@angular/common';
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { SearchApi } from '../../core/api/search.api';
+import { AuthService } from '../../core/auth.service';
 import { describeHttpError } from '../../core/http-error';
-import { SearchItem } from '../../core/models';
+import { ReviewerRoles, SearchItem } from '../../core/models';
 import { ErrorBannerComponent } from '../../shared/error-banner.component';
 
 export const SEARCH_TYPES = [
@@ -23,8 +24,10 @@ const PAGE_SIZE = 20;
 })
 export class SearchComponent {
   private readonly api = inject(SearchApi);
+  private readonly auth = inject(AuthService);
 
-  protected readonly types = SEARCH_TYPES;
+  /** Workflows are never found for a client, so the filter does not offer them. */
+  protected readonly types = this.auth.hasAnyRole(ReviewerRoles) ? SEARCH_TYPES : SEARCH_TYPES.filter((t) => t.value !== 'Workflow');
   protected readonly results = signal<SearchItem[]>([]);
   protected readonly searched = signal(false);
   protected readonly hasMore = signal(false);

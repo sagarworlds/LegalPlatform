@@ -11,8 +11,15 @@ public class SearchItem
     public string Type { get; set; } = string.Empty;
     public DateTime LastModified { get; set; } = DateTime.UtcNow;
 
-    public SearchItem(string id, Guid tenantId, string title, string description, string type)
+    /// <summary>
+    /// The user who may find this item even without seeing all of the organization's records: a case's client or a
+    /// document's owner. Null when there is no such user, so only staff and compliance officers find it.
+    /// </summary>
+    public Guid? OwnerId { get; set; }
+
+    public SearchItem(string id, Guid tenantId, string title, string description, string type, Guid? ownerId = null)
     {
+        OwnerId = ownerId;
         Id = id;
         TenantId = tenantId;
         Title = title;

@@ -1,10 +1,9 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
 import { of, throwError } from 'rxjs';
 import { CasesApi } from '../../core/api/cases.api';
 import { AuthService } from '../../core/auth.service';
-import { aCase, aCaseDetail, aUser, GUID_A, GUID_B } from '../../testing/fixtures';
+import { aCase, aCaseDetail, aUser, authFor, GUID_A, GUID_B } from '../../testing/fixtures';
 import { all, click, settle, setValue, text } from '../../testing/helpers';
 import { CasesComponent } from './cases.component';
 
@@ -12,14 +11,14 @@ describe('CasesComponent', () => {
   let fixture: ComponentFixture<CasesComponent>;
   let api: jasmine.SpyObj<CasesApi>;
 
-  async function create(cases = [aCase()]) {
+  async function create(cases = [aCase()], role = 'Attorney') {
     api = jasmine.createSpyObj<CasesApi>('CasesApi', ['list', 'get', 'create', 'addNote']);
     api.list.and.returnValue(of(cases));
     TestBed.configureTestingModule({
       imports: [CasesComponent],
       providers: [
         { provide: CasesApi, useValue: api },
-        { provide: AuthService, useValue: { user: signal(aUser()) } },
+        { provide: AuthService, useValue: authFor(aUser({ roles: [role] })) },
       ],
     });
     fixture = TestBed.createComponent(CasesComponent);
@@ -41,6 +40,26 @@ describe('CasesComponent', () => {
     expect(text(fixture)).toContain('Acme v. Roadrunner');
   });
 
+  for (const role of ['Client', 'ComplianceOfficer']) {
+    it(`offers ${role} the cases to read, without a way to create one or add a note`, async () => {
+      await create([aCase()], role);
+      api.get.and.returnValue(of(aCaseDetail()));
+
+      click(fixture, '[data-testid=case-row]');
+      await settle(fixture);
+
+      expect(text(fixture, '[data-testid=timeline]')).toContain('Case opened');
+      expect(fixture.nativeElement.querySelector('#new-case')).toBeNull();
+      expect(fixture.nativeElement.querySelector('#case-note')).toBeNull();
+    });
+  }
+
+  it('does not invite someone who cannot create cases to create the first one', async () => {
+    await create([], 'Client');
+
+    expect(text(fixture, '[data-testid=empty]')).toContain('No cases to show');
+  });
+
   it('says so when there are no cases yet', async () => {
     await create([]);
 
@@ -52,7 +71,7 @@ describe('CasesComponent', () => {
     api.list.and.returnValue(throwError(() => new HttpErrorResponse({ status: 403 })));
     TestBed.configureTestingModule({
       imports: [CasesComponent],
-      providers: [{ provide: CasesApi, useValue: api }, { provide: AuthService, useValue: { user: signal(aUser()) } }],
+      providers: [{ provide: CasesApi, useValue: api }, { provide: AuthService, useValue: authFor() }],
     });
     fixture = TestBed.createComponent(CasesComponent);
     fixture.detectChanges();

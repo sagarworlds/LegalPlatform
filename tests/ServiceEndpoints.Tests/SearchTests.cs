@@ -44,16 +44,19 @@ public class ElasticSearchIndexTests : IAsyncLifetime
         properties.GetProperty("title").GetProperty("type").GetString().Should().Be("text");
         properties.GetProperty("description").GetProperty("type").GetString().Should().Be("text");
         properties.GetProperty("lastModified").GetProperty("type").GetString().Should().Be("date");
+        properties.GetProperty("ownerId").GetProperty("type").GetString().Should().Be("keyword");
     }
 
     [Fact]
-    public async Task An_existing_index_is_left_alone()
+    public async Task An_index_from_an_earlier_build_keeps_its_contents_and_gains_the_owner_field()
     {
         _elastic.IndexExists = true;
 
         await _index.EnsureCreatedAsync();
 
-        _elastic.Requests.Should().ContainSingle().Which.Method.Should().Be("HEAD");
+        _elastic.Requests.Select(r => $"{r.Method} {r.Path}").Should().Equal("HEAD /legal-items-v1", "PUT /legal-items-v1/_mapping");
+        _elastic.Requests.Last().Json.GetProperty("properties").GetProperty("ownerId").GetProperty("type").GetString()
+            .Should().Be("keyword");
     }
 
     [Fact]
@@ -95,7 +98,8 @@ public class ElasticSearchIndexTests : IAsyncLifetime
 
         await _index.IndexAsync(item);
 
-        _elastic.Requests.Select(r => $"{r.Method} {r.Path}").Should().Equal("HEAD /legal-items-v1", "PUT /legal-items-v1", "PUT /legal-items-v1/_doc/item-1");
+        _elastic.Requests.Select(r => $"{r.Method} {r.Path}").Should().Equal(
+            "HEAD /legal-items-v1", "PUT /legal-items-v1", "PUT /legal-items-v1/_mapping", "PUT /legal-items-v1/_doc/item-1");
         var document = _elastic.Requests.Last().Json;
         document.GetProperty("tenantId").GetGuid().Should().Be(item.TenantId);
         document.GetProperty("type").GetString().Should().Be("Case");
@@ -106,6 +110,7 @@ public class ElasticSearchIndexTests : IAsyncLifetime
     public async Task A_rejected_document_is_reported_so_the_message_can_be_retried_instead_of_being_acknowledged_and_lost()
     {
         _elastic.IndexExists = true;
+        await _index.EnsureCreatedAsync();
         _elastic.FailWithStatus = 500;
 
         var act = () => _index.IndexAsync(NewItem());
@@ -151,6 +156,22 @@ public class ElasticSearchIndexTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_search_for_one_owner_is_also_limited_by_an_exact_match_on_them()
+    {
+        _elastic.IndexExists = true;
+        var owner = Guid.NewGuid();
+
+        await _index.SearchAsync(new SearchQuery(Guid.NewGuid(), "smith", Type: null, From: 0, Size: 20, OwnerId: owner));
+
+        var filters = Clauses(_elastic.Requests.Single(r => r.Path == "/legal-items-v1/_search").Json
+            .GetProperty("query").GetProperty("bool").GetProperty("filter"));
+        var terms = filters.Select(filter => filter.GetProperty("term").EnumerateObject().Single())
+            .ToDictionary(term => term.Name, term => ValueOf(term.Value));
+        terms.Should().ContainKey("tenantId");
+        terms.Should().Contain("ownerId", owner.ToString());
+    }
+
+    [Fact]
     public async Task Search_returns_the_stored_items()
     {
         _elastic.IndexExists = true;
@@ -173,6 +194,7 @@ public class ElasticSearchIndexTests : IAsyncLifetime
     public async Task A_failed_search_is_reported()
     {
         _elastic.IndexExists = true;
+        await _index.EnsureCreatedAsync();
         _elastic.FailWithStatus = 503;
 
         var act = () => _index.SearchAsync(new SearchQuery(Guid.NewGuid(), "x", null, 0, 20));
@@ -226,8 +248,8 @@ public class SearchEndpointTests
     private readonly FakeSearchIndex _index = new();
     private readonly UserContext _user = TestUsers.Create(Guid.NewGuid(), Roles.Attorney);
 
-    private async Task<HttpResponseSnapshot> SearchAsync(string? q, string? type = null, int? from = null, int? size = null) =>
-        await TestHttp.ExecuteAsync(await SearchEndpoints.SearchAsync(q, type, from, size, _user, _index, NullLoggerFactory.Instance));
+    private async Task<HttpResponseSnapshot> SearchAsync(string? q, string? type = null, int? from = null, int? size = null, UserContext? user = null) =>
+        await TestHttp.ExecuteAsync(await SearchEndpoints.SearchAsync(q, type, from, size, user ?? _user, _index, NullLoggerFactory.Instance));
 
     [Fact]
     public async Task The_search_is_scoped_to_the_callers_tenant()
@@ -259,6 +281,27 @@ public class SearchEndpointTests
 
         _index.LastQuery!.From.Should().Be(expectedFrom);
         _index.LastQuery.Size.Should().Be(expectedSize);
+    }
+
+    [Theory]
+    [InlineData(Roles.Attorney)]
+    [InlineData(Roles.ComplianceOfficer)]
+    public async Task Staff_and_compliance_officers_search_all_of_the_organization(string role)
+    {
+        await SearchAsync("smith", user: TestUsers.Create(Guid.NewGuid(), role));
+
+        _index.LastQuery!.OwnerId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_client_searches_only_what_they_own()
+    {
+        var client = TestUsers.Create(Guid.NewGuid(), Roles.Client);
+
+        await SearchAsync("smith", user: client);
+
+        _index.LastQuery!.OwnerId.Should().Be(client.UserId);
+        _index.LastQuery.TenantId.Should().Be(client.TenantId);
     }
 
     [Fact]
@@ -324,7 +367,9 @@ public class SearchConsumerTests
         var caseId = Guid.NewGuid();
         var tenant = Guid.NewGuid();
 
-        await harness.PublishAndWaitAsync(new CaseCreatedIntegrationEvent { CaseId = caseId, TenantId = tenant, Title = "Smith v Jones", Description = "Contract dispute", CaseNumber = "CASE-9" });
+        var client = Guid.NewGuid();
+
+        await harness.PublishAndWaitAsync(new CaseCreatedIntegrationEvent { CaseId = caseId, TenantId = tenant, Title = "Smith v Jones", Description = "Contract dispute", CaseNumber = "CASE-9", ClientId = client });
 
         var item = index.Indexed.Should().ContainSingle().Subject;
         item.Id.Should().Be(caseId.ToString());
@@ -332,6 +377,7 @@ public class SearchConsumerTests
         item.Type.Should().Be(SearchItemTypes.Case);
         item.Title.Should().Be("Smith v Jones");
         item.Description.Should().Contain("CASE-9").And.Contain("Contract dispute");
+        item.OwnerId.Should().Be(client);
     }
 
     [Fact]
@@ -348,6 +394,7 @@ public class SearchConsumerTests
         index.Indexed.Should().HaveCount(2).And.OnlyContain(i => i.Id == documentId.ToString() && i.Type == SearchItemTypes.Document,
             "both versions use the document id, so the second indexing replaces the first entry");
         index.Indexed.Last().Description.Should().Contain("v2.pdf").And.Contain("version 2");
+        index.Indexed.Should().OnlyContain(i => i.OwnerId == null, "these events carry no owner, so no client may find the document");
     }
 
     [Fact]

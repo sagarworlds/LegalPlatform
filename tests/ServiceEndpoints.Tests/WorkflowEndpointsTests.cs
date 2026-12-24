@@ -122,6 +122,29 @@ public class WorkflowEndpointsTests : IDisposable
         response.Body.Should().Contain("Wizard");
     }
 
+    [Theory]
+    [InlineData(Roles.Client)]
+    [InlineData(Roles.SecurityAuditor)]
+    [InlineData(Roles.User)]
+    public async Task A_step_cannot_be_given_to_a_role_that_has_no_access_to_workflows(string role)
+    {
+        var response = await CreateTemplateAsync(_admin, ("Unreachable step", role));
+
+        response.StatusCode.Should().Be(400);
+        response.Body.Should().Contain(role);
+    }
+
+    [Fact]
+    public async Task A_compliance_officer_decides_the_step_assigned_to_them_and_no_other()
+    {
+        var compliance = TestUsers.Create(TenantA, Roles.ComplianceOfficer);
+        var template = await CreateTemplateAsync(_admin, ("Compliance check", Roles.ComplianceOfficer), ("Sign-off", Roles.Attorney));
+        var instanceId = (await StartAsync(_attorney, template.Json.GetProperty("id").GetGuid())).Json.GetProperty("id").GetGuid();
+
+        (await ApproveAsync(compliance, instanceId)).StatusCode.Should().Be(200);
+        (await ApproveAsync(compliance, instanceId)).StatusCode.Should().Be(403);
+    }
+
     [Fact]
     public async Task A_template_without_steps_is_rejected()
     {

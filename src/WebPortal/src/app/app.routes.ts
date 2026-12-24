@@ -1,6 +1,6 @@
 import { Routes } from '@angular/router';
 import { authGuard, guestGuard, roleGuard } from './core/auth.guard';
-import { AuditReaderRoles } from './core/models';
+import { AuditReaderRoles, RecordReaderRoles, ReviewerRoles } from './core/models';
 
 export const routes: Routes = [
   {
@@ -12,15 +12,36 @@ export const routes: Routes = [
     path: '',
     canActivate: [authGuard],
     children: [
-      { path: 'dashboard', loadComponent: () => import('./features/dashboard/dashboard.component').then((m) => m.DashboardComponent) },
-      { path: 'cases', loadComponent: () => import('./features/cases/cases.component').then((m) => m.CasesComponent) },
-      { path: 'documents', loadComponent: () => import('./features/documents/documents.component').then((m) => m.DocumentsComponent) },
-      { path: 'workflows', loadComponent: () => import('./features/workflows/workflows.component').then((m) => m.WorkflowsComponent) },
+      {
+        path: 'dashboard',
+        canActivate: [roleGuard(...ReviewerRoles)],
+        loadComponent: () => import('./features/dashboard/dashboard.component').then((m) => m.DashboardComponent),
+      },
+      {
+        path: 'cases',
+        canActivate: [roleGuard(...RecordReaderRoles)],
+        loadComponent: () => import('./features/cases/cases.component').then((m) => m.CasesComponent),
+      },
+      {
+        path: 'documents',
+        canActivate: [roleGuard(...RecordReaderRoles)],
+        loadComponent: () => import('./features/documents/documents.component').then((m) => m.DocumentsComponent),
+      },
+      {
+        path: 'workflows',
+        canActivate: [roleGuard(...ReviewerRoles)],
+        loadComponent: () => import('./features/workflows/workflows.component').then((m) => m.WorkflowsComponent),
+      },
       {
         path: 'workflows/templates',
+        canActivate: [roleGuard(...ReviewerRoles)],
         loadComponent: () => import('./features/workflows/workflow-templates.component').then((m) => m.WorkflowTemplatesComponent),
       },
-      { path: 'search', loadComponent: () => import('./features/search/search.component').then((m) => m.SearchComponent) },
+      {
+        path: 'search',
+        canActivate: [roleGuard(...RecordReaderRoles)],
+        loadComponent: () => import('./features/search/search.component').then((m) => m.SearchComponent),
+      },
       {
         path: 'notifications',
         loadComponent: () => import('./features/notifications/notifications.component').then((m) => m.NotificationsComponent),

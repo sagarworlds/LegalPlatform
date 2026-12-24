@@ -14,6 +14,7 @@ const { waitForStack } = require('./lib/stack');
 const { createUi } = require('./lib/ui');
 const { adminFlow } = require('./scenarios/admin');
 const { attorneyFlow } = require('./scenarios/attorney');
+const { clientFlow } = require('./scenarios/client');
 const { isolationFlow } = require('./scenarios/isolation');
 const { mailFlow } = require('./scenarios/mail');
 
@@ -34,8 +35,9 @@ async function main() {
   });
   const provisioned =
     up &&
-    (await reporter.step('an attorney and a user of another organization are provisioned through the API', async () => {
+    (await reporter.step('an attorney, a client and a user of another organization are provisioned through the API', async () => {
       state.attorneyId = await api.provisionUser(state.adminToken, config.attorney);
+      state.clientId = await api.provisionUser(state.adminToken, config.client);
       state.outsiderId = await api.provisionUser(state.adminToken, config.outsider);
     }));
   if (!provisioned) {
@@ -53,6 +55,9 @@ async function main() {
 
     const attorney = await openUser(browser, reporter, 'attorney');
     await attorneyFlow({ ...attorney, reporter });
+
+    const client = await openUser(browser, reporter, 'client');
+    await clientFlow({ ...client, reporter, files, state });
   } finally {
     await browser.close();
   }

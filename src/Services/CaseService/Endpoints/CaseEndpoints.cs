@@ -19,13 +19,14 @@ public static class CaseEndpoints
 {
     public static IEndpointRouteBuilder MapCaseEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        // TenantMember rejects tokens without an organization claim (403) before any handler runs.
-        var group = endpoints.MapGroup("/api/v1/cases").RequireAuthorization(Policies.TenantMember);
+        // Tokens without an organization claim are rejected (403) before any handler runs, as are roles without access to
+        // cases. Clients may read only the cases that are theirs (see CaseVisibility).
+        var group = endpoints.MapGroup("/api/v1/cases").RequireAuthorization(Policies.StaffComplianceAndClients);
 
-        group.MapPost("/", CreateCaseAsync);
+        group.MapPost("/", CreateCaseAsync).RequireAuthorization(Policies.StaffOnly);
         group.MapGet("/", ListCasesAsync);
         group.MapGet("/{id:guid}", GetCaseDetailsAsync);
-        group.MapPost("/{id:guid}/notes", AddTimelineNoteAsync);
+        group.MapPost("/{id:guid}/notes", AddTimelineNoteAsync).RequireAuthorization(Policies.StaffOnly);
 
         return endpoints;
     }
@@ -75,7 +76,8 @@ public static class CaseEndpoints
             TenantId = user.TenantId,
             Title = kase.Title,
             Description = kase.Description,
-            CaseNumber = kase.CaseNumber
+            CaseNumber = kase.CaseNumber,
+            ClientId = kase.ClientId
         });
         await audit.PublishAsync(httpContext, AuditEntry.By(user,
             entityType: "Case", entityId: kase.Id.ToString(), action: "Create",
@@ -92,7 +94,7 @@ public static class CaseEndpoints
     {
         var cases = await dbContext.Cases
             .AsNoTracking()
-            .Where(c => c.TenantId == user.TenantId)
+            .VisibleTo(user)
             .OrderByDescending(c => c.StartDate)
             .ToListAsync();
 
@@ -106,15 +108,19 @@ public static class CaseEndpoints
     {
         var kase = await dbContext.Cases
             .AsNoTracking()
+            .VisibleTo(user)
             .Include(c => c.TimelineEntries)
-            .FirstOrDefaultAsync(c => c.Id == id && c.TenantId == user.TenantId);
+            .FirstOrDefaultAsync(c => c.Id == id);
 
         if (kase == null)
         {
             return Results.NotFound();
         }
 
-        return Results.Ok(CaseDetailResponse.From(kase));
+        var response = CaseDetailResponse.From(kase);
+
+        // The notes are the firm's working record: a client sees the case itself, not what staff wrote about it.
+        return Results.Ok(user.SeesAllRecords() ? response : response with { TimelineEntries = [] });
     }
 
     public record AddNoteRequest(string EventDescription);

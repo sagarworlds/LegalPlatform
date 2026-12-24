@@ -180,7 +180,10 @@ async function adminFlow({ page, ui, reporter, files, state }) {
     await page.selectOption('#wf-entity', { index: 1 });
     await page.click('button:has-text("Start workflow")');
     await page.locator('#wf-detail').waitFor();
-    assert.equal(await page.locator('button:text-is("Approve")').count(), 1, 'the administrator should be able to decide step 1');
+    // The panel shows first. Approve follows once the reloaded list says this step is the signed-in user's to decide.
+    const approve = page.locator('button:text-is("Approve")');
+    await approve.waitFor();
+    assert.equal(await approve.count(), 1, 'the administrator should be able to decide step 1');
     await ui.waitRows('[data-testid=workflow-row]', 1);
     assert.match(await ui.text('[data-testid=workflow-row]'), /your decision/);
     await ui.shot('07-workflow-started');
@@ -296,30 +299,7 @@ async function adminFlow({ page, ui, reporter, files, state }) {
   });
 
   // ---- search (real Elasticsearch) -----------------------------------------------------------------------------------
-  /**
-   * Submits the search form and returns the titles once the page shows this search's answer. The previous results stay on
-   * screen for a moment after submitting, so waiting for "a result" could read them: wait for the response to this query and
-   * then for the page to show exactly what it returned.
-   */
-  const search = async (text, type = '') => {
-    await page.selectOption('#search-type', type);
-    await page.fill('#search-text', text);
-    const [response] = await Promise.all([
-      page.waitForResponse((r) => {
-        const url = new URL(r.url());
-        return r.request().method() === 'GET' && url.pathname === '/api/v1/search' && url.searchParams.get('q') === text && (url.searchParams.get('type') ?? '') === type;
-      }),
-      page.click('button[type=submit]'),
-    ]);
-    assert.equal(response.status(), 200, `searching for "${text}" answered ${response.status()}`);
-    const titles = (await response.json()).map((item) => item.title);
-    await page.waitForFunction((expected) => {
-      const shown = [...document.querySelectorAll('[data-testid=result] h2')].map((heading) => heading.textContent.trim());
-      const saysNone = document.querySelector('[data-testid=no-results]') !== null;
-      return JSON.stringify(shown) === JSON.stringify(expected) && saysNone === (expected.length === 0);
-    }, titles);
-    return { titles, noResults: titles.length === 0 };
-  };
+  const { search } = ui;
 
   await step('search: the case is found by title, indexed from an event through RabbitMQ into Elasticsearch', async () => {
     await ui.navTo('Search');

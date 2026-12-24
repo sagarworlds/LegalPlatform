@@ -1,10 +1,11 @@
 import { DatePipe, DecimalPipe } from '@angular/common';
-import { Component, inject, OnInit, signal } from '@angular/core';
+import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { DocumentsApi } from '../../core/api/documents.api';
+import { AuthService } from '../../core/auth.service';
 import { FileDownloader } from '../../core/file-downloader';
 import { describeHttpError } from '../../core/http-error';
-import { DocumentSummary, DocumentVersion } from '../../core/models';
+import { DocumentSummary, DocumentVersion, UploaderRoles } from '../../core/models';
 import { ErrorBannerComponent } from '../../shared/error-banner.component';
 import { ShortIdPipe } from '../../shared/short-id.pipe';
 
@@ -19,8 +20,10 @@ export const DOCUMENT_CATEGORIES = ['Contract', 'Pleading', 'Evidence', 'Corresp
 export class DocumentsComponent implements OnInit {
   private readonly api = inject(DocumentsApi);
   private readonly downloader = inject(FileDownloader);
+  private readonly auth = inject(AuthService);
 
   protected readonly categories = DOCUMENT_CATEGORIES;
+  protected readonly canUpload = computed(() => this.auth.hasAnyRole(UploaderRoles));
   protected readonly documents = signal<DocumentSummary[]>([]);
   protected readonly selected = signal<DocumentSummary | null>(null);
   protected readonly versions = signal<DocumentVersion[]>([]);

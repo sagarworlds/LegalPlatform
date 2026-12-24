@@ -47,7 +47,7 @@ public sealed class ServiceWiringTests : IClassFixture<ServiceHostFixture>
         return await action(running.Client, running.Services);
     }
 
-    private static string Token(JwtSettings settings, Guid? organizationId, params string[] roles)
+    internal static string Token(JwtSettings settings, Guid? organizationId, params string[] roles)
     {
         var user = new ApplicationUser
         {
@@ -57,7 +57,7 @@ public sealed class ServiceWiringTests : IClassFixture<ServiceHostFixture>
         return new TokenService(settings).GenerateAccessToken(user, roles);
     }
 
-    private static async Task<HttpStatusCode> SendAsync(HttpClient client, HttpMethod method, string path, string? token)
+    internal static async Task<HttpStatusCode> SendAsync(HttpClient client, HttpMethod method, string path, string? token)
     {
         using var request = new HttpRequestMessage(method, path);
         if (token is not null)

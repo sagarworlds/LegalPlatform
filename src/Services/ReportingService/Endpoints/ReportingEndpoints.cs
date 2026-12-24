@@ -14,8 +14,8 @@ public static class ReportingEndpoints
 {
     public static IEndpointRouteBuilder MapReportingEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        // TenantMember rejects tokens without an organization claim (403) before any handler runs.
-        endpoints.MapGet("/api/v1/reports/dashboard", GetDashboardStatsAsync).RequireAuthorization(Policies.TenantMember);
+        // Tokens without an organization claim, and roles without access to the firm's figures, are rejected (403) here.
+        endpoints.MapGet("/api/v1/reports/dashboard", GetDashboardStatsAsync).RequireAuthorization(Policies.StaffAndCompliance);
         return endpoints;
     }
 

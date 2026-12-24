@@ -24,15 +24,17 @@ public static class WorkflowEndpoints
 {
     public static IEndpointRouteBuilder MapWorkflowEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        // TenantMember rejects tokens without an organization claim (403) before any handler runs.
-        var group = endpoints.MapGroup("/api/v1/workflows").RequireAuthorization(Policies.TenantMember);
+        // Tokens without an organization claim are rejected (403) before any handler runs.
+        // Workflows are the firm's internal work: clients, auditors and plain users have no access to them. Compliance
+        // officers read them, and may decide a step only if a template assigns it to their role.
+        var group = endpoints.MapGroup("/api/v1/workflows").RequireAuthorization(Policies.StaffAndCompliance);
 
         // Templates define who may approve what, so only administrators may change them.
         group.MapPost("/templates", CreateTemplateAsync)
             .RequireAuthorization(new AuthorizeAttribute { Roles = Roles.Admins });
         group.MapGet("/templates", GetTemplatesAsync);
         group.MapGet("/instances", ListWorkflowInstancesAsync);
-        group.MapPost("/instances", StartWorkflowInstanceAsync);
+        group.MapPost("/instances", StartWorkflowInstanceAsync).RequireAuthorization(Policies.StaffOnly);
         group.MapGet("/instances/{id:guid}", GetWorkflowInstanceDetailsAsync);
         group.MapPost("/instances/{id:guid}/approve", ApproveStepAsync);
         group.MapPost("/instances/{id:guid}/reject", RejectWorkflowAsync);

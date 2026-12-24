@@ -51,7 +51,11 @@ describe('route guards', () => {
     });
 
     it('refuses someone who is not signed in', () => {
-      expect(urlOf(run(roleGuard('SystemAdmin'), null))).toBe('/dashboard');
+      expect(urlOf(run(roleGuard('SystemAdmin'), null))).toBe('/notifications');
+    });
+
+    it('sends a client without them to the cases, since the dashboard would refuse them too', () => {
+      expect(urlOf(run(roleGuard('SystemAdmin'), 'Client'))).toBe('/cases');
     });
   });
 });

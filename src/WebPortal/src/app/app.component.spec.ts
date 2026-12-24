@@ -40,17 +40,21 @@ describe('AppComponent (shell)', () => {
     expect(text(fixture, 'header')).toContain('no organization');
   });
 
-  it('shows the navigation to everyone signed in, without the audit trail unless their role may read it', async () => {
-    await create(aUser({ roles: ['Attorney'] }));
+  const pages: Record<string, string[]> = {
+    Attorney: ['Dashboard', 'Cases', 'Documents', 'Workflows', 'Search', 'Notifications'],
+    ComplianceOfficer: ['Dashboard', 'Cases', 'Documents', 'Workflows', 'Search', 'Notifications', 'Audit Logs'],
+    Client: ['Cases', 'Documents', 'Search', 'Notifications'],
+    SecurityAuditor: ['Notifications', 'Audit Logs'],
+    User: ['Notifications'],
+  };
 
-    expect(navLabels()).toEqual(['Dashboard', 'Cases', 'Documents', 'Workflows', 'Search', 'Notifications']);
-  });
+  for (const [role, labels] of Object.entries(pages)) {
+    it(`offers ${role} only the pages the role can open`, async () => {
+      await create(aUser({ roles: [role] }));
 
-  it('adds the audit trail for roles that may read it', async () => {
-    await create(aUser({ roles: ['ComplianceOfficer'] }));
-
-    expect(navLabels()).toContain('Audit Logs');
-  });
+      expect(navLabels()).toEqual(labels);
+    });
+  }
 
   it('shows no navigation and no user when nobody is signed in', async () => {
     await create(null);

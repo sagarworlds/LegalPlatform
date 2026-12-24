@@ -27,7 +27,9 @@ public class DocumentVersionUploadedConsumer : IConsumer<DocumentVersionUploaded
             tenantId: @event.TenantId,
             title: @event.Title,
             description: $"{@event.Category}: {@event.FileName} (version {@event.VersionNumber})",
-            type: SearchItemTypes.Document
+            type: SearchItemTypes.Document,
+            // An event published before it carried the owner has none; the document then stays hidden from clients.
+            ownerId: @event.OwnerId == Guid.Empty ? null : @event.OwnerId
         );
 
         await _index.IndexAsync(item, context.CancellationToken);

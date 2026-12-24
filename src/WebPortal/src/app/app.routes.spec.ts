@@ -54,9 +54,32 @@ describe('routes', () => {
       });
     }
 
-    for (const role of ['Attorney', 'Paralegal', 'Client', 'User']) {
-      it(`is closed to ${role}, who land on the dashboard`, async () => {
-        expect(await navigate('/audit', role)).toBe('/dashboard');
+    const home: Record<string, string> = { Attorney: '/dashboard', Paralegal: '/dashboard', Client: '/cases', User: '/notifications' };
+
+    for (const [role, landing] of Object.entries(home)) {
+      it(`is closed to ${role}, who lands on ${landing}`, async () => {
+        expect(await navigate('/audit', role)).toBe(landing);
+      });
+    }
+  });
+
+  describe('a role that cannot open a page lands where it can, instead of going round in circles', () => {
+    const closed: [role: string, page: string, landing: string][] = [
+      ['Client', '/', '/cases'],
+      ['Client', '/dashboard', '/cases'],
+      ['Client', '/workflows', '/cases'],
+      ['Client', '/workflows/templates', '/cases'],
+      ['SecurityAuditor', '/', '/audit'],
+      ['SecurityAuditor', '/cases', '/audit'],
+      ['User', '/', '/notifications'],
+      ['User', '/documents', '/notifications'],
+      ['User', '/search', '/notifications'],
+      ['User', '/login', '/notifications'],
+    ];
+
+    for (const [role, page, landing] of closed) {
+      it(`sends ${role} from ${page} to ${landing}`, async () => {
+        expect(await navigate(page, role)).toBe(landing);
       });
     }
   });
