@@ -83,8 +83,12 @@ public sealed class FakeDocumentStorage : IDocumentStorage
     /// <summary>Makes <see cref="DeleteAsync"/> fail, to exercise the "blob could not be cleaned up" path.</summary>
     public bool FailDeletes { get; set; }
 
+    /// <summary>Makes every save and read fail, as when the object store cannot be reached.</summary>
+    public bool Unreachable { get; set; }
+
     public Task SaveAsync(string storagePath, Stream content, CancellationToken cancellationToken = default)
     {
+        ThrowIfUnreachable();
         using var buffer = new MemoryStream();
         content.CopyTo(buffer);
         Blobs[storagePath] = buffer.ToArray();
@@ -93,9 +97,10 @@ public sealed class FakeDocumentStorage : IDocumentStorage
 
     public Task<Stream> OpenReadAsync(string storagePath, CancellationToken cancellationToken = default)
     {
+        ThrowIfUnreachable();
         if (!Blobs.TryGetValue(storagePath, out var bytes))
         {
-            throw new DocumentStorageException($"'{storagePath}' does not exist.", new FileNotFoundException(storagePath));
+            throw new DocumentContentMissingException($"'{storagePath}' does not exist.", new FileNotFoundException(storagePath));
         }
 
         return Task.FromResult<Stream>(new MemoryStream(bytes));
@@ -110,5 +115,13 @@ public sealed class FakeDocumentStorage : IDocumentStorage
 
         Blobs.Remove(storagePath);
         return Task.CompletedTask;
+    }
+
+    private void ThrowIfUnreachable()
+    {
+        if (Unreachable)
+        {
+            throw new DocumentStorageException("The object store cannot be reached.", new HttpRequestException("simulated"));
+        }
     }
 }

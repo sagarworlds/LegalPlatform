@@ -44,6 +44,10 @@ namespace CaseService.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("NormalizedCaseNumber")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<DateTime>("StartDate")
                         .HasColumnType("timestamp with time zone");
 
@@ -60,8 +64,10 @@ namespace CaseService.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("TenantId", "CaseNumber")
+                    b.HasIndex("TenantId", "NormalizedCaseNumber")
                         .IsUnique();
+
+                    b.HasIndex("TenantId", "StartDate");
 
                     b.ToTable("Cases", (string)null);
                 });

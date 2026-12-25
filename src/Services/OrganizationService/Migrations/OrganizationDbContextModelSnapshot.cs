@@ -207,13 +207,17 @@ namespace OrganizationService.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("NormalizedTenantId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<string>("TenantId")
                         .IsRequired()
                         .HasColumnType("text");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("TenantId")
+                    b.HasIndex("NormalizedTenantId")
                         .IsUnique();
 
                     b.ToTable("Organizations", (string)null);

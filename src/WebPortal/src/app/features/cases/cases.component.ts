@@ -5,6 +5,7 @@ import { CasesApi } from '../../core/api/cases.api';
 import { AuthService } from '../../core/auth.service';
 import { describeHttpError } from '../../core/http-error';
 import { CaseDetail, CaseSummary, StaffRoles } from '../../core/models';
+import { PagedList } from '../../core/paging';
 import { ErrorBannerComponent } from '../../shared/error-banner.component';
 import { ShortIdPipe } from '../../shared/short-id.pipe';
 import { isGuid } from '../../shared/validators';
@@ -20,11 +21,13 @@ export class CasesComponent implements OnInit {
   private readonly auth = inject(AuthService);
 
   protected readonly canChange = computed(() => this.auth.hasAnyRole(StaffRoles));
-  protected readonly cases = signal<CaseSummary[]>([]);
-  protected readonly selected = signal<CaseDetail | null>(null);
-  protected readonly loading = signal(true);
-  protected readonly saving = signal(false);
   protected readonly error = signal('');
+  protected readonly list = new PagedList<CaseSummary>(
+    (from, size) => this.api.list(from, size),
+    (error) => this.error.set(describeHttpError(error)),
+  );
+  protected readonly selected = signal<CaseDetail | null>(null);
+  protected readonly saving = signal(false);
 
   protected title = '';
   protected caseNumber = '';
@@ -36,7 +39,12 @@ export class CasesComponent implements OnInit {
   protected note = '';
 
   ngOnInit(): void {
-    this.load();
+    this.list.reload();
+  }
+
+  protected loadMore(): void {
+    this.error.set('');
+    this.list.loadMore();
   }
 
   protected select(summary: CaseSummary): void {
@@ -71,7 +79,7 @@ export class CasesComponent implements OnInit {
           this.title = this.caseNumber = this.description = this.deadline = this.clientId = '';
           this.saving.set(false);
           this.selected.set(created);
-          this.load();
+          this.list.reload();
         },
         error: (error: unknown) => {
           this.error.set(describeHttpError(error));
@@ -99,19 +107,6 @@ export class CasesComponent implements OnInit {
       error: (error: unknown) => {
         this.error.set(describeHttpError(error));
         this.saving.set(false);
-      },
-    });
-  }
-
-  private load(): void {
-    this.api.list().subscribe({
-      next: (cases) => {
-        this.cases.set(cases);
-        this.loading.set(false);
-      },
-      error: (error: unknown) => {
-        this.error.set(describeHttpError(error));
-        this.loading.set(false);
       },
     });
   }

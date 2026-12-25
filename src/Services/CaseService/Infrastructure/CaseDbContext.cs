@@ -28,9 +28,12 @@ public class CaseDbContext : DbContext
             // (DbUpdateConcurrencyException) instead of an INSERT.
             entity.Property(x => x.Id).ValueGeneratedNever();
             entity.ToTable("Cases");
-            // Case numbers are unique per tenant, matching the duplicate check in CreateCaseAsync. A global index let
-            // one tenant's number block every other tenant.
-            entity.HasIndex(x => new { x.TenantId, x.CaseNumber }).IsUnique();
+            // Case numbers are unique per tenant, ignoring letter case, matching the duplicate check in CreateCaseAsync.
+            // A global index let one tenant's number block every other tenant.
+            entity.HasIndex(x => new { x.TenantId, x.NormalizedCaseNumber }).IsUnique();
+
+            // The list: one tenant's cases, newest first.
+            entity.HasIndex(x => new { x.TenantId, x.StartDate });
         });
 
         modelBuilder.Entity<CaseTimeline>(entity =>

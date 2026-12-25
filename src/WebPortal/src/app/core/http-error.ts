@@ -28,6 +28,8 @@ export function describeHttpError(error: unknown, fallback = 'Something went wro
       return detail ?? 'That could not be found.';
     case 409:
       return detail ?? 'That conflicts with the current state. Reload and try again.';
+    case 413:
+      return detail ?? 'That is too large to send.';
     case 429:
       return 'Too many requests. Please wait a moment and try again.';
     case 503:

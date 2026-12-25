@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using OrganizationService.Endpoints;
 using OrganizationService.Infrastructure;
+using Auditing;
 using EventBus;
 using ServiceDefaults.Security;
 
@@ -21,6 +22,7 @@ builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 
 // EventBus for publishing integration events
 builder.Services.AddEventBus<OrganizationDbContext>("OrganizationService", builder.Configuration);
+builder.Services.AddAuditPublisher("OrganizationService");
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();

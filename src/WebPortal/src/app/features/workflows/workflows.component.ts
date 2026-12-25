@@ -9,6 +9,7 @@ import { InstanceListOptions, WorkflowsApi } from '../../core/api/workflows.api'
 import { AuthService } from '../../core/auth.service';
 import { describeHttpError } from '../../core/http-error';
 import { StaffRoles, TemplateAdminRoles, WorkflowInstanceDetail, WorkflowInstanceSummary, WorkflowTemplate } from '../../core/models';
+import { fetchAll } from '../../core/paging';
 import { ErrorBannerComponent } from '../../shared/error-banner.component';
 import { ShortIdPipe } from '../../shared/short-id.pipe';
 
@@ -189,12 +190,12 @@ export class WorkflowsComponent implements OnInit {
 
   private loadEntityOptions(): void {
     if (this.entityType === 'Document') {
-      this.documents.list().subscribe({
+      fetchAll((from, size) => this.documents.list(from, size)).subscribe({
         next: (documents) => this.entityOptions.set(documents.map((d) => ({ id: d.id, label: d.title }))),
         error: (error: unknown) => this.error.set(describeHttpError(error)),
       });
     } else {
-      this.cases.list().subscribe({
+      fetchAll((from, size) => this.cases.list(from, size)).subscribe({
         next: (cases) => this.entityOptions.set(cases.map((c) => ({ id: c.id, label: `${c.caseNumber}: ${c.title}` }))),
         error: (error: unknown) => this.error.set(describeHttpError(error)),
       });

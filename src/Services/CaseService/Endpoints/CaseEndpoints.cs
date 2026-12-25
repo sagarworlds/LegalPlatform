@@ -11,6 +11,7 @@ using CaseService.Models;
 using Auditing;
 using EventBus.Abstractions;
 using Contracts;
+using ServiceDefaults.Paging;
 using ServiceDefaults.Security;
 
 namespace CaseService.Endpoints;
@@ -41,7 +42,8 @@ public static class CaseEndpoints
         IEventBus eventBus,
         IAuditPublisher audit)
     {
-        var exists = await dbContext.Cases.AnyAsync(c => c.CaseNumber == request.CaseNumber && c.TenantId == user.TenantId);
+        var normalizedNumber = Case.NormalizeNumber(request.CaseNumber);
+        var exists = await dbContext.Cases.AnyAsync(c => c.NormalizedCaseNumber == normalizedNumber && c.TenantId == user.TenantId);
         if (exists)
         {
             return Results.BadRequest(new { Message = $"Case number {request.CaseNumber} is already in use." });
@@ -88,14 +90,25 @@ public static class CaseEndpoints
         return Results.Created($"/api/v1/cases/{kase.Id}", CaseDetailResponse.From(kase));
     }
 
+    /// <summary>The cases the caller may see, newest first.</summary>
+    /// <param name="from">Cases to skip, for paging.</param>
+    /// <param name="size">Cases to return (1-100, default 20).</param>
     internal static async Task<IResult> ListCasesAsync(
+        int? from,
+        int? size,
         UserContext user,
         CaseDbContext dbContext)
     {
+        var page = PageRequest.Of(from, size);
+
+        // Id breaks ties so pages stay stable when several cases share a start time.
         var cases = await dbContext.Cases
             .AsNoTracking()
             .VisibleTo(user)
             .OrderByDescending(c => c.StartDate)
+            .ThenBy(c => c.Id)
+            .Skip(page.From)
+            .Take(page.Size)
             .ToListAsync();
 
         return Results.Ok(cases.Select(CaseSummaryResponse.From));

@@ -1,3 +1,4 @@
+using Auditing;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -31,10 +32,14 @@ public static class OrganizationEndpoints
 
     internal static async Task<IResult> CreateOrganizationAsync(
         CreateOrganizationRequest request,
+        UserContext user,
+        HttpContext httpContext,
         OrganizationDbContext dbContext,
-        IEventBus eventBus)
+        IEventBus eventBus,
+        IAuditPublisher audit)
     {
-        var exists = await dbContext.Organizations.AnyAsync(x => x.TenantId == request.TenantId);
+        var normalizedTenantId = Organization.NormalizeTenantId(request.TenantId);
+        var exists = await dbContext.Organizations.AnyAsync(x => x.NormalizedTenantId == normalizedTenantId);
         if (exists)
         {
             return Results.BadRequest(new { Message = $"Tenant ID {request.TenantId} is already in use." });
@@ -56,6 +61,11 @@ public static class OrganizationEndpoints
             Name = organization.Name,
             TenantId = organization.TenantId
         });
+
+        // Recorded under the new organization, not the administrator's own, so that its auditors see how it began.
+        await audit.PublishAsync(httpContext, new AuditEntry(organization.Id, user.UserId,
+            EntityType: "Organization", EntityId: organization.Id.ToString(), Action: "Create",
+            NewValues: $"Name: {organization.Name}, TenantId: {organization.TenantId}, Domain: {organization.Domain}"));
 
         await dbContext.SaveChangesAsync();
 

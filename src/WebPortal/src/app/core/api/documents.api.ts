@@ -15,6 +15,10 @@ export class DocumentsApi {
     return this.http.get<DocumentSummary[]>(this.base, { params: queryParams({ from, size }) });
   }
 
+  get(documentId: string): Observable<DocumentSummary> {
+    return this.http.get<DocumentSummary>(`${this.base}/${documentId}/metadata`);
+  }
+
   versions(documentId: string): Observable<DocumentVersion[]> {
     return this.http.get<DocumentVersion[]>(`${this.base}/${documentId}/versions`);
   }

@@ -42,6 +42,11 @@ describe('describeHttpError', () => {
     expect(message).not.toContain('secret');
   });
 
+  it('says that something is too large, in the server\'s words when it gave some', () => {
+    expect(describeHttpError(failure(413, { detail: 'Files can be at most 25 MB.' }))).toBe('Files can be at most 25 MB.');
+    expect(describeHttpError(failure(413, null))).toBe('That is too large to send.');
+  });
+
   it('explains rate limiting and an unavailable service', () => {
     expect(describeHttpError(failure(429))).toContain('Too many requests');
     expect(describeHttpError(failure(503, { detail: 'Please try again shortly.' }))).toBe('Please try again shortly.');

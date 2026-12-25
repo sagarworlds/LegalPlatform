@@ -27,12 +27,8 @@ builder.Services.AddPlatformJwtAuthentication(builder.Configuration);
 // Endpoint and credentials come from configuration and are validated now, so a deployment that forgot them fails to start
 // instead of running with the development container's credentials (see StorageSettings).
 var storage = StorageSettings.FromConfiguration(builder.Configuration);
-var s3Config = new AmazonS3Config
-{
-    ServiceURL = storage.ServiceUrl,
-    ForcePathStyle = true
-};
-builder.Services.AddSingleton<IAmazonS3>(new AmazonS3Client(storage.AccessKey, storage.SecretKey, s3Config));
+builder.Services.AddSingleton<IAmazonS3>(
+    new AmazonS3Client(storage.AccessKey, storage.SecretKey, S3DocumentStorage.ClientConfig(storage.ServiceUrl)));
 builder.Services.AddSingleton<IDocumentStorage, S3DocumentStorage>();
 
 builder.Services.AddEventBus<DocumentDbContext>("DocumentService", builder.Configuration);

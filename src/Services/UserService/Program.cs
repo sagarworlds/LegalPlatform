@@ -7,6 +7,7 @@ using Microsoft.Extensions.Hosting;
 using UserService.Endpoints;
 using UserService.Infrastructure;
 using UserService.Consumers;
+using Auditing;
 using EventBus;
 using MassTransit;
 using ServiceDefaults.Security;
@@ -26,6 +27,7 @@ builder.Services.AddEventBus<UserDbContext>("UserService", builder.Configuration
 {
     cfg.AddConsumer<UserRegisteredConsumer>();
 });
+builder.Services.AddAuditPublisher("UserService");
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();

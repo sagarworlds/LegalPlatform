@@ -4,14 +4,14 @@
 
     <app-error-banner [message]="error()" (dismissed)="error.set('')" />
 
-    @if (loading()) {
+    @if (list.loading()) {
       <p class="muted">Loading...</p>
-    } @else if (documents().length === 0) {
+    } @else if (list.items().length === 0) {
       <p class="muted" data-testid="empty">{{ canUpload() ? 'No documents yet. Upload the first one.' : 'No documents to show.' }}</p>
     }
 
     <div class="grid gap-4">
-      @for (doc of documents(); track doc.id) {
+      @for (doc of list.items(); track doc.id) {
         <button type="button" (click)="select(doc)" [class.border-sky-500]="selected()?.id === doc.id" class="list-item" data-testid="document-row">
           <div class="flex justify-between items-start gap-3">
             <div>
@@ -24,6 +24,10 @@
         </button>
       }
     </div>
+
+    @if (list.hasMore()) {
+      <button type="button" class="btn-secondary" data-testid="load-more" [disabled]="list.busy()" (click)="loadMore()">Load more</button>
+    }
   </div>
 
   <div class="space-y-6">

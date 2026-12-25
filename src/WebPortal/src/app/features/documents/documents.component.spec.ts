@@ -6,7 +6,7 @@ import { AuthService } from '../../core/auth.service';
 import { FileDownloader } from '../../core/file-downloader';
 import { aDocument, aUser, aVersion, authFor } from '../../testing/fixtures';
 import { all, chooseFile, click, settle, setValue, text } from '../../testing/helpers';
-import { DocumentsComponent } from './documents.component';
+import { DocumentsComponent, MAX_UPLOAD_BYTES } from './documents.component';
 
 describe('DocumentsComponent', () => {
   let fixture: ComponentFixture<DocumentsComponent>;
@@ -14,7 +14,7 @@ describe('DocumentsComponent', () => {
   let downloader: jasmine.SpyObj<FileDownloader>;
 
   async function create(documents = [aDocument()], role = 'Attorney') {
-    api = jasmine.createSpyObj<DocumentsApi>('DocumentsApi', ['list', 'versions', 'upload', 'uploadVersion', 'download']);
+    api = jasmine.createSpyObj<DocumentsApi>('DocumentsApi', ['list', 'get', 'versions', 'upload', 'uploadVersion', 'download']);
     api.list.and.returnValue(of(documents));
     api.versions.and.returnValue(of([aVersion({ versionNumber: 2, fileName: 'nda-v2.pdf', isCurrent: true }), aVersion({ versionId: 'v0', versionNumber: 1, isCurrent: false })]));
     downloader = jasmine.createSpyObj<FileDownloader>('FileDownloader', ['save']);
@@ -60,6 +60,20 @@ describe('DocumentsComponent', () => {
 
     expect(fixture.nativeElement.querySelector('#upload-doc')).not.toBeNull();
     expect(fixture.nativeElement.querySelector('#version-file')).not.toBeNull();
+  });
+
+  it('refuses a file over the size limit without sending it', async () => {
+    await create();
+    const file = pdf();
+    Object.defineProperty(file, 'size', { value: MAX_UPLOAD_BYTES + 1 });
+    await setValue(fixture, '#doc-title', 'Scan');
+    chooseFile(fixture, '#doc-file', file);
+
+    submit('#doc-file');
+    await settle(fixture);
+
+    expect(api.upload).not.toHaveBeenCalled();
+    expect(text(fixture)).toContain('Files can be at most 25 MB.');
   });
 
   it('says so when there are no documents', async () => {
@@ -126,11 +140,12 @@ describe('DocumentsComponent', () => {
   });
 
   describe('new version', () => {
-    it('uploads the file with the change comment and reloads the document', async () => {
+    it('uploads the file with the change comment and reads only that document again', async () => {
       await create();
       click(fixture, '[data-testid=document-row]');
       await settle(fixture);
       api.uploadVersion.and.returnValue(of({ documentId: 'doc-1', versionId: 'v3', message: 'ok' }));
+      api.get.and.returnValue(of(aDocument({ currentVersion: aVersion({ versionNumber: 3 }) })));
       const file = pdf();
       chooseFile(fixture, '#version-file', file);
       await setValue(fixture, '#version-comment', ' Fixed clause 4 ');
@@ -139,7 +154,9 @@ describe('DocumentsComponent', () => {
       await settle(fixture);
 
       expect(api.uploadVersion).toHaveBeenCalledOnceWith('doc-1', file, 'Fixed clause 4');
-      expect(api.list).toHaveBeenCalledTimes(2);
+      expect(api.get).toHaveBeenCalledOnceWith('doc-1');
+      expect(api.list).toHaveBeenCalledTimes(1);
+      expect(text(fixture, '[data-testid=document-row]')).toContain('v3');
       expect((fixture.nativeElement.querySelector('#version-comment') as HTMLInputElement).value).toBe('');
     });
 

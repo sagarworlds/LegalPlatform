@@ -1,3 +1,4 @@
+using Auditing;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -46,7 +47,13 @@ public static class UserEndpoints
 
     public record UpdateProfileRequest(string FirstName, string LastName, string? PhoneNumber, string? AvatarUrl);
 
-    internal static async Task<IResult> UpdateProfileAsync(Guid id, UpdateProfileRequest request, UserContext user, UserDbContext dbContext)
+    internal static async Task<IResult> UpdateProfileAsync(
+        Guid id,
+        UpdateProfileRequest request,
+        UserContext user,
+        HttpContext httpContext,
+        UserDbContext dbContext,
+        IAuditPublisher audit)
     {
         if (!MayTouchProfile(user, id))
         {
@@ -64,15 +71,36 @@ public static class UserEndpoints
             return Forbidden();
         }
 
+        var changed = ChangedFields(profile, request);
+
         // The columns are NOT NULL; a body that omits a name would otherwise fail at the database.
         profile.FirstName = request.FirstName ?? string.Empty;
         profile.LastName = request.LastName ?? string.Empty;
         profile.PhoneNumber = request.PhoneNumber;
         profile.AvatarUrl = request.AvatarUrl;
 
+        // Which fields changed, not what they held: the audit trail cannot be edited, so personal details written into it
+        // would stay for good. It is recorded under the profile's own organization, whose auditors it concerns.
+        await audit.PublishAsync(httpContext, new AuditEntry(profile.OrganizationId ?? Guid.Empty, user.UserId,
+            EntityType: "UserProfile", EntityId: profile.Id.ToString(), Action: "Update",
+            NewValues: changed.Count == 0 ? "No fields changed" : $"Changed: {string.Join(", ", changed)}"));
+
         await dbContext.SaveChangesAsync();
 
         return Results.Ok(UserProfileResponse.From(profile));
+    }
+
+    private static List<string> ChangedFields(UserProfile current, UpdateProfileRequest requested)
+    {
+        var fields = new (string Name, string? Before, string? After)[]
+        {
+            (nameof(UserProfile.FirstName), current.FirstName, requested.FirstName ?? string.Empty),
+            (nameof(UserProfile.LastName), current.LastName, requested.LastName ?? string.Empty),
+            (nameof(UserProfile.PhoneNumber), current.PhoneNumber, requested.PhoneNumber),
+            (nameof(UserProfile.AvatarUrl), current.AvatarUrl, requested.AvatarUrl)
+        };
+
+        return fields.Where(f => !string.Equals(f.Before, f.After, StringComparison.Ordinal)).Select(f => f.Name).ToList();
     }
 
     /// <summary>

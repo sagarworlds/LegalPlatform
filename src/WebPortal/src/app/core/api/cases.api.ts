@@ -3,14 +3,15 @@ import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
 import { CaseDetail, CaseSummary, CreateCaseRequest, TimelineEntry } from '../models';
 import { apiUrl, GATEWAY_URL } from './api-config';
+import { queryParams } from './http-params';
 
 @Injectable({ providedIn: 'root' })
 export class CasesApi {
   private readonly http = inject(HttpClient);
   private readonly base = apiUrl(inject(GATEWAY_URL), '/api/v1/cases');
 
-  list(): Observable<CaseSummary[]> {
-    return this.http.get<CaseSummary[]>(this.base);
+  list(from?: number, size?: number): Observable<CaseSummary[]> {
+    return this.http.get<CaseSummary[]>(this.base, { params: queryParams({ from, size }) });
   }
 
   get(id: string): Observable<CaseDetail> {

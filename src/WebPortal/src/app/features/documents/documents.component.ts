@@ -6,10 +6,15 @@ import { AuthService } from '../../core/auth.service';
 import { FileDownloader } from '../../core/file-downloader';
 import { describeHttpError } from '../../core/http-error';
 import { DocumentSummary, DocumentVersion, UploaderRoles } from '../../core/models';
+import { PagedList } from '../../core/paging';
 import { ErrorBannerComponent } from '../../shared/error-banner.component';
 import { ShortIdPipe } from '../../shared/short-id.pipe';
 
 export const DOCUMENT_CATEGORIES = ['Contract', 'Pleading', 'Evidence', 'Correspondence', 'Other'] as const;
+
+/** The largest file the service accepts (UploadRules.MaxFileBytes). Checked here too, so it is not sent only to be refused. */
+export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+const TOO_LARGE = 'Files can be at most 25 MB.';
 
 @Component({
   selector: 'app-documents',
@@ -24,12 +29,14 @@ export class DocumentsComponent implements OnInit {
 
   protected readonly categories = DOCUMENT_CATEGORIES;
   protected readonly canUpload = computed(() => this.auth.hasAnyRole(UploaderRoles));
-  protected readonly documents = signal<DocumentSummary[]>([]);
+  protected readonly error = signal('');
+  protected readonly list = new PagedList<DocumentSummary>(
+    (from, size) => this.api.list(from, size),
+    (error) => this.error.set(describeHttpError(error)),
+  );
   protected readonly selected = signal<DocumentSummary | null>(null);
   protected readonly versions = signal<DocumentVersion[]>([]);
-  protected readonly loading = signal(true);
   protected readonly saving = signal(false);
-  protected readonly error = signal('');
 
   protected title = '';
   protected category: string = DOCUMENT_CATEGORIES[0];
@@ -38,7 +45,12 @@ export class DocumentsComponent implements OnInit {
   protected versionFile: File | null = null;
 
   ngOnInit(): void {
-    this.load();
+    this.list.reload();
+  }
+
+  protected loadMore(): void {
+    this.error.set('');
+    this.list.loadMore();
   }
 
   protected onFileChosen(event: Event): void {
@@ -65,6 +77,10 @@ export class DocumentsComponent implements OnInit {
       this.error.set('A title and a file are required.');
       return;
     }
+    if (this.file.size > MAX_UPLOAD_BYTES) {
+      this.error.set(TOO_LARGE);
+      return;
+    }
 
     this.saving.set(true);
     this.error.set('');
@@ -75,7 +91,7 @@ export class DocumentsComponent implements OnInit {
         this.file = null;
         fileInput.value = '';
         this.saving.set(false);
-        this.load(result.documentId);
+        this.showNew(result.documentId);
       },
       error: (error: unknown) => {
         this.error.set(describeHttpError(error));
@@ -90,6 +106,10 @@ export class DocumentsComponent implements OnInit {
       this.error.set('Choose the file for the new version.');
       return;
     }
+    if (this.versionFile.size > MAX_UPLOAD_BYTES) {
+      this.error.set(TOO_LARGE);
+      return;
+    }
 
     this.saving.set(true);
     this.error.set('');
@@ -100,7 +120,7 @@ export class DocumentsComponent implements OnInit {
         this.versionFile = null;
         fileInput.value = '';
         this.saving.set(false);
-        this.load(current.id);
+        this.refresh(current.id);
       },
       error: (error: unknown) => {
         this.error.set(describeHttpError(error));
@@ -119,22 +139,24 @@ export class DocumentsComponent implements OnInit {
     });
   }
 
-  /** Reloads the list and, when an id is given, selects that document so its versions show. */
-  private load(selectId?: string): void {
-    this.api.list().subscribe({
-      next: (documents) => {
-        this.documents.set(documents);
-        this.loading.set(false);
+  /** A new document is the newest, so it is on the first page: shows that page and selects it. */
+  private showNew(documentId: string): void {
+    this.list.reload((documents) => {
+      const added = documents.find((d) => d.id === documentId);
+      if (added) {
+        this.select(added);
+      }
+    });
+  }
 
-        const toSelect = selectId ? documents.find((d) => d.id === selectId) : undefined;
-        if (toSelect) {
-          this.select(toSelect);
-        }
+  /** A document with a new version may be far down the list, so only it is read again and the loaded pages stay. */
+  private refresh(documentId: string): void {
+    this.api.get(documentId).subscribe({
+      next: (document) => {
+        this.list.replace(document);
+        this.select(document);
       },
-      error: (error: unknown) => {
-        this.error.set(describeHttpError(error));
-        this.loading.set(false);
-      },
+      error: (error: unknown) => this.error.set(describeHttpError(error)),
     });
   }
 }

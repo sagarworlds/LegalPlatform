@@ -2,19 +2,19 @@
   <div class="lg:col-span-2 space-y-6">
     <div class="flex justify-between items-center">
       <h1 class="page-title">Cases</h1>
-      <span class="text-xs text-slate-400">Count: {{ cases().length }}</span>
+      <span class="text-xs text-slate-400">Count: {{ list.items().length }}{{ list.hasMore() ? '+' : '' }}</span>
     </div>
 
     <app-error-banner [message]="error()" (dismissed)="error.set('')" />
 
-    @if (loading()) {
+    @if (list.loading()) {
       <p class="muted">Loading...</p>
-    } @else if (cases().length === 0) {
+    } @else if (list.items().length === 0) {
       <p class="muted" data-testid="empty">{{ canChange() ? 'No cases yet. Create the first one.' : 'No cases to show.' }}</p>
     }
 
     <div class="grid gap-4">
-      @for (c of cases(); track c.id) {
+      @for (c of list.items(); track c.id) {
         <button type="button" (click)="select(c)" [class.border-sky-500]="selected()?.id === c.id" class="list-item" data-testid="case-row">
           <div class="flex justify-between items-start gap-3">
             <div>
@@ -27,6 +27,10 @@
         </button>
       }
     </div>
+
+    @if (list.hasMore()) {
+      <button type="button" class="btn-secondary" data-testid="load-more" [disabled]="list.busy()" (click)="loadMore()">Load more</button>
+    }
   </div>
 
   <div class="space-y-6">
